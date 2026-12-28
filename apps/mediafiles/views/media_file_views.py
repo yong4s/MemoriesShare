@@ -36,14 +36,30 @@ class MediaFileListAPIView(BaseMediaFileAPIView):
         query_serializer = MediaFileListQuerySerializer(data=request.query_params)
         query_serializer.is_valid(raise_exception=True)
 
-        event_uuid = query_serializer.validated_data.get('event_uuid')
+        data = query_serializer.validated_data
+        event_uuid = data.get('event_uuid')
+        album_uuid = data.get('album_uuid')
 
-        if event_uuid:
-            files = self.service.get_files_for_event(str(event_uuid), request.user.id)
-        else:
-            files = self.service.get_user_files(request.user.id)
+        if data.get('feed') == 'slideshow':
+            result = self.service.slideshow_feed(
+                user_id=request.user.id,
+                event_uuid=str(event_uuid) if event_uuid else None,
+                album_uuid=str(album_uuid) if album_uuid else None,
+                after=data.get('after'),
+                descending=data.get('order') == 'desc',
+                limit=data.get('limit'),
+            )
+            return Response(result, status=status.HTTP_200_OK)
 
-        return Response({'files': files}, status=status.HTTP_200_OK)
+        result = self.service.list_files(
+            user_id=request.user.id,
+            event_uuid=str(event_uuid) if event_uuid else None,
+            album_uuid=str(album_uuid) if album_uuid else None,
+            limit=data.get('limit'),
+            offset=data.get('offset'),
+        )
+
+        return Response(result, status=status.HTTP_200_OK)
 
     @extend_schema(
         request=MediaFileUploadRequestSerializer,

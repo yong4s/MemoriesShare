@@ -3,6 +3,7 @@ import os
 from io import BytesIO
 
 from PIL import Image
+from PIL import ImageOps
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,16 @@ def derive_thumbnail_key(original_s3_key: str) -> str:
     return f'{base}.jpg'
 
 
+def object_keys_with_thumbnails(rows: list[tuple[str, str]]) -> list[str]:
+    """Expand (S3_object_key, file_type) rows to original plus thumbnail keys."""
+    keys: list[str] = []
+    for object_key, file_type in rows:
+        keys.append(object_key)
+        if is_image_mime_type(file_type):
+            keys.append(derive_thumbnail_key(object_key))
+    return keys
+
+
 def generate_thumbnail_bytes(
     image_bytes: bytes,
     max_width: int = 400,
@@ -44,11 +55,13 @@ def generate_thumbnail_bytes(
     Maintains aspect ratio. Converts RGBA/P to RGB for JPEG compatibility.
     For animated GIFs, only the first frame is used.
     """
-    img = Image.open(BytesIO(image_bytes))
+    img: Image.Image = Image.open(BytesIO(image_bytes))
 
     # Handle animated images — take first frame
     if hasattr(img, 'n_frames') and img.n_frames > 1:
         img.seek(0)
+
+    img = ImageOps.exif_transpose(img)
 
     # Convert palette and RGBA modes to RGB
     if img.mode in ('RGBA', 'P', 'LA'):

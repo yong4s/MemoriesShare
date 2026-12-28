@@ -5,12 +5,15 @@ from botocore.exceptions import BotoCoreError
 from botocore.exceptions import ClientError
 
 from apps.mediafiles.exceptions import MediaFileStorageError
+from apps.mediafiles.exceptions import UploadedObjectNotFoundError
 from apps.shared.storage.optimized_s3_service import OptimizedS3Service
 
 logger = logging.getLogger(__name__)
 
 # Hard cap on a single uploaded object; enforced by the presigned POST policy.
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+
+_NOT_FOUND_CODES = frozenset({'404', 'NoSuchKey', 'NotFound'})
 
 
 class MediaFileS3Service:
@@ -36,11 +39,12 @@ class MediaFileS3Service:
         logger.info('Generated upload POST for key: %s', s3_key)
         return presigned_post
 
-    def generate_download_url(self, s3_key: str, filename: str | None = None) -> str:
+    def generate_download_url(self, s3_key: str, filename: str | None = None, expires_in: int | None = None) -> str:
         try:
             url = self.s3_service.generate_presigned_download_url(
                 s3_key=s3_key,
                 filename=filename,
+                expires_in=expires_in,
             )
             logger.info('Generated download URL for key: %s', s3_key)
             return url
@@ -71,6 +75,23 @@ class MediaFileS3Service:
         except (ClientError, BotoCoreError) as e:
             logger.exception('AWS error generating thumbnail URL for %s: %s', s3_key, e)
             raise MediaFileStorageError(operation='thumbnail_url') from e
+
+    def head_uploaded_object(self, s3_key: str) -> dict[str, Any]:
+        """head_object for upload confirmation; a missing object is a domain error."""
+        try:
+            response = self.s3_service.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
+        except ClientError as e:
+            if e.response.get('Error', {}).get('Code') in _NOT_FOUND_CODES:
+                raise UploadedObjectNotFoundError from e
+            logger.exception('AWS error on head_object for %s', s3_key)
+            raise MediaFileStorageError(operation='get_metadata') from e
+        except BotoCoreError as e:
+            logger.exception('AWS error on head_object for %s', s3_key)
+            raise MediaFileStorageError(operation='get_metadata') from e
+        return {
+            'content_length': response.get('ContentLength') or 0,
+            'content_type': response.get('ContentType'),
+        }
 
     def get_metadata(self, s3_key: str) -> dict:
         try:
