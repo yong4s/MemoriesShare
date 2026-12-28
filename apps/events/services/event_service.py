@@ -12,6 +12,7 @@ from apps.events.cache.event_cache_invalidator import EventCacheInvalidator
 from apps.events.cache.event_cache_service import EventCacheService
 from apps.events.dal.event_dal import EventDAL
 from apps.events.dal.event_participant_dal import EventParticipantDAL
+from apps.events.exceptions import AnonymousGuestRestrictedError
 from apps.events.exceptions import DuplicateParticipantError
 from apps.events.exceptions import EventCreationError
 from apps.events.exceptions import EventPermissionError
@@ -22,6 +23,9 @@ from apps.events.services.permission_service import EventPermissionService
 from apps.events.tasks import cleanup_event_s3_prefix_task
 from apps.events.tasks import send_event_invitation_task
 from apps.events.validators import EventParticipantValidator
+from apps.mediafiles.dal.media_file_dal import MediaFileDAL
+from apps.mediafiles.tasks import schedule_s3_keys_cleanup
+from apps.mediafiles.utils.thumbnail import object_keys_with_thumbnails
 from apps.shared.exceptions import AppError
 from apps.shared.utils.redact import redact_secrets
 
@@ -55,11 +59,15 @@ class EventService:
         self.cache_service = cache_service
         self.cache_invalidator = cache_invalidator
         self.user_service = user_service
+        self.media_file_dal = MediaFileDAL()
         self._rsvp_validator = EventParticipantValidator()
 
     @transaction.atomic
     def create_event(self, user, validated_data: dict[str, Any]) -> Event:
         """Create event with lazy S3 folder creation on first file upload"""
+        if user.is_anonymous_guest:
+            action = 'event creation'
+            raise AnonymousGuestRestrictedError(action)
         event_uuid = uuid.uuid4()
         s3_prefix = build_event_s3_prefix(user.user_uuid, event_uuid)
 
@@ -97,6 +105,8 @@ class EventService:
             queryset = self.dal.get_participating_events_queryset(user.id)
         elif scope == 'public':
             queryset = self.dal.get_public_events_queryset()
+            if user.is_anonymous_guest:
+                queryset = queryset.for_user(user.id)
         else:
             queryset = self.dal.get_user_events_queryset(user.id)
 
@@ -138,12 +148,15 @@ class EventService:
         self.permission_service.validate_owner_access(event, user_id)
 
         s3_prefix = event.s3_prefix
+        # Legacy keys live under each uploader's prefix, so delete by stored key too.
+        media_keys = object_keys_with_thumbnails(self.media_file_dal.get_object_keys_for_event(event))
         result = self.dal.delete_event(event)
 
         # Heavy I/O moves to Celery — keeps DB locks short and request thread free.
         transaction.on_commit(
             lambda: cleanup_event_s3_prefix_task.delay(s3_prefix, str(event_uuid)),
         )
+        schedule_s3_keys_cleanup(media_keys)
         self.cache_invalidator.invalidate(event_uuid, [user_id], ['detail', 'statistics', 'participants'])
 
         return result
@@ -316,9 +329,42 @@ class EventService:
         return updated_participant
 
     def get_participant_detail(self, event_uuid: str, participant_id: int, requesting_user_id: int) -> EventParticipant:
+        """Guests may read only their own record (it carries contact emails); owners/moderators any."""
         event = self.dal.get_event_by_uuid_with_participants(event_uuid)
         self.permission_service.validate_participant_or_owner_access(event, requesting_user_id)
-        return self.participant_dal.get_participant_by_pk(event, participant_id)
+        participant = self.participant_dal.get_participant_by_pk(event, participant_id)
+        if participant.user_id != requesting_user_id and not self.permission_service.can_user_modify_event(
+            event, requesting_user_id
+        ):
+            raise EventPermissionError(action='view_participant', event_id=str(event.event_uuid))
+        return participant
+
+    @transaction.atomic
+    def remove_participant_by_id(self, event_uuid: str, participant_id: int, requesting_user_id: int) -> None:
+        """Owner/moderator removes a participant. Only the owner may remove a moderator.
+
+        A removed anonymous guest with no remaining events is deactivated and its refresh tokens blacklisted.
+        """
+        event = self.dal.get_event_by_uuid_with_participants(event_uuid)
+        self.permission_service.validate_modify_access(event, requesting_user_id)
+        participant = self.participant_dal.get_participant_by_pk(event, participant_id)
+
+        if participant.role == EventParticipant.Role.OWNER:
+            raise OwnerRemovalError()
+        if participant.role == EventParticipant.Role.MODERATOR and not self.permission_service.is_event_owner(
+            event, requesting_user_id
+        ):
+            raise EventPermissionError(action='remove_moderator', event_id=str(event.event_uuid))
+
+        removed_user = participant.user
+        self.participant_dal.remove_participant(participant)
+        if removed_user.is_anonymous_guest and not self.participant_dal.user_has_participations(removed_user):
+            self.user_service.deactivate_anonymous_guest(removed_user)
+
+        logger.info('Participant %s removed from event %s by user %s', participant_id, event_uuid, requesting_user_id)
+        self.cache_invalidator.invalidate(
+            event_uuid, [requesting_user_id, removed_user.id], ['detail', 'participants', 'statistics']
+        )
 
     def update_participant_rsvp_by_id(
         self, event_uuid: str, participant_id: int, rsvp_status: str, requesting_user_id: int

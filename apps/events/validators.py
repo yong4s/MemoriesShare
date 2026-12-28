@@ -1,9 +1,25 @@
 """Event validators for complex validation logic."""
 
+import unicodedata
+
 from django.utils import timezone
 
 from apps.events.exceptions import EventValidationError
 from apps.events.models.event_participant import EventParticipant
+
+
+def sanitize_display_text(value: str) -> str:
+    """NFKC-normalise, turn line breaks/tabs into spaces, drop control/format/private-use chars
+    (incl. bidi overrides and zero-width), collapse whitespace."""
+    normalized = unicodedata.normalize('NFKC', value)
+    kept = []
+    for char in normalized:
+        category = unicodedata.category(char)
+        if char in '\t\n\r\x0b\x0c' or category in {'Zl', 'Zp'}:
+            kept.append(' ')
+        elif not category.startswith('C'):
+            kept.append(char)
+    return ' '.join(''.join(kept).split())
 
 
 class EventParticipantValidator:

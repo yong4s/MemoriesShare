@@ -100,6 +100,9 @@ class EventParticipantDAL:
     def mark_invitation_sent(self, participant_pk: int) -> int:
         return EventParticipant.objects.filter(pk=participant_pk).update(invitation_sent_at=timezone.now())
 
+    def user_has_participations(self, user) -> bool:
+        return EventParticipant.objects.filter(user=user).exists()
+
     def is_user_participant(self, event: Event, user) -> bool:
         """Check if user is participant in event"""
         return EventParticipant.objects.filter(event=event, user=user).exists()
