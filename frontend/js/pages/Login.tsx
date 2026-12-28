@@ -11,6 +11,7 @@ import {
   passwordlessVerify,
 } from '@/js/api';
 import { Alert, Button, Card, Input } from '@/js/components/ui';
+import { useAuth } from '@/js/context/AuthContext';
 import { extractBackendErrorMessage, setAuthTokens } from '@/js/utils';
 
 type Step = 'email' | 'password' | 'passwordless_request' | 'passwordless_verify';
@@ -25,6 +26,7 @@ const getSafeNextPath = (nextPath: string | null): string => {
 const Login = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { refetch } = useAuth();
 
   const [step, setStep] = useState<Step>('email');
   const [email, setEmail] = useState('');
@@ -105,6 +107,7 @@ const Login = () => {
     try {
       const { data } = await loginWithPassword(email, password);
       setAuthTokens(data.access, data.refresh);
+      await refetch();
       navigate(getSafeNextPath(searchParams.get('next')));
     } catch (error) {
       if (!handleRateLimit(error)) {
@@ -124,6 +127,7 @@ const Login = () => {
       const { data } = await passwordlessVerify(email, code);
       setAuthTokens(data.access, data.refresh);
       setStatusMessage('Login successful. Redirecting…');
+      await refetch();
       navigate(getSafeNextPath(searchParams.get('next')));
     } catch (error) {
       if (!handleRateLimit(error)) {

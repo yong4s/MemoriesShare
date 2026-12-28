@@ -5,12 +5,16 @@ import { useNavigate } from 'react-router';
 import { EventListItem, listEvents } from '@/js/api';
 import EventCard from '@/js/components/EventCard';
 import { Alert, EmptyState, LoadingSpinner, PageHeader, PageLayout, StatCard } from '@/js/components/ui';
+import { useAuth } from '@/js/context/AuthContext';
 import { extractBackendErrorMessage } from '@/js/utils';
 
 type FilterTab = 'all' | 'owned' | 'joined' | 'discover';
 
 const MyEvents = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  // Anonymous guests only ever see events they joined and cannot create any.
+  const isGuest = Boolean(user?.is_anonymous_guest);
   const [eventsByTab, setEventsByTab] = useState<Record<FilterTab, EventListItem[]>>({
     all: [],
     owned: [],
@@ -96,11 +100,11 @@ const MyEvents = () => {
     <PageLayout>
       <PageHeader
         title="My Events"
-        subtitle="View and manage your events"
-        action={{ label: 'Create Event', onClick: handleCreateEvent, icon: <CalendarPlus className="h-4 w-4" /> }}
+        subtitle={isGuest ? 'Events you joined as a guest' : 'View and manage your events'}
+        action={isGuest ? undefined : { label: 'Create Event', onClick: handleCreateEvent, icon: <CalendarPlus className="h-4 w-4" /> }}
       />
 
-      {!isLoading && !errorMessage && (
+      {!isLoading && !errorMessage && !isGuest && (
         <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <StatCard label="Total" value={eventsByTab.all.length} icon={<PartyPopper className="h-5 w-5" />} />
           <StatCard label="Owned" value={eventsByTab.owned.length} icon={<User className="h-5 w-5" />} />
@@ -117,7 +121,7 @@ const MyEvents = () => {
 
       {!isLoading && !errorMessage && (
         <>
-          <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className={`mb-4 flex flex-wrap items-center gap-3 ${isGuest ? 'hidden' : ''}`}>
             <div className="flex rounded-lg border border-border-subtle bg-surface-2 p-1">
               {tabs.map((tab) => (
                 <button
@@ -152,8 +156,8 @@ const MyEvents = () => {
           {filteredEvents.length === 0 ? (
             <EmptyState
               title={searchQuery ? 'No events found' : emptyMessages[activeTab].title}
-              message={searchQuery ? 'Try a different search term.' : emptyMessages[activeTab].message}
-              action={!searchQuery && activeTab !== 'discover' ? { label: 'Create Event', onClick: handleCreateEvent } : undefined}
+              message={searchQuery ? 'Try a different search term.' : isGuest ? 'Scan an event QR code to join one.' : emptyMessages[activeTab].message}
+              action={!searchQuery && activeTab !== 'discover' && !isGuest ? { label: 'Create Event', onClick: handleCreateEvent } : undefined}
               icon={activeTab === 'discover' ? <Compass className="h-12 w-12" /> : <PartyPopper className="h-12 w-12" />}
             />
           ) : (

@@ -6,10 +6,12 @@ import { AlbumListItem, listEventAlbums } from '@/js/api';
 import AlbumCard from '@/js/components/AlbumCard';
 import CreateAlbumModal from '@/js/components/CreateAlbumModal';
 import { Alert, EmptyState, LoadingSpinner, PageHeader, PageLayout } from '@/js/components/ui';
+import { useEventRole } from '@/js/hooks/useEventRole';
 import { extractBackendErrorMessage } from '@/js/utils';
 
 const AlbumList = () => {
   const { eventUuid } = useParams<{ eventUuid: string }>();
+  const { isOwner } = useEventRole(eventUuid);
 
   const [albums, setAlbums] = useState<AlbumListItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -47,7 +49,7 @@ const AlbumList = () => {
 
       <PageHeader
         title="Albums"
-        action={{ label: 'Create Album', onClick: () => setShowCreateModal(true), icon: <FolderPlus className="h-4 w-4" /> }}
+        action={isOwner ? { label: 'Create Album', onClick: () => setShowCreateModal(true), icon: <FolderPlus className="h-4 w-4" /> } : undefined}
       />
 
       {errorMessage && (
@@ -61,8 +63,8 @@ const AlbumList = () => {
       {!isLoading && !errorMessage && albums.length === 0 && (
         <EmptyState
           title="No albums yet"
-          message="Create an album to start organizing your media files."
-          action={{ label: 'Create Album', onClick: () => setShowCreateModal(true) }}
+          message={isOwner ? 'Create an album to start organizing your media files.' : 'The organizer has not created any albums yet.'}
+          action={isOwner ? { label: 'Create Album', onClick: () => setShowCreateModal(true) } : undefined}
           icon={<FolderOpen className="h-12 w-12" />}
         />
       )}

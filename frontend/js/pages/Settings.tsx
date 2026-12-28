@@ -92,7 +92,8 @@ const Settings = () => {
     setPasswordBusy(true);
     try {
       if (hasPassword) {
-        await changeAccountPassword(oldPassword, newPassword, newPasswordConfirm);
+        const { data } = await changeAccountPassword(oldPassword, newPassword, newPasswordConfirm);
+        setAuthTokens(data.access, data.refresh);
         setPasswordSuccess('Password changed.');
       } else {
         const { data } = await setAccountPassword(newPassword, newPasswordConfirm);

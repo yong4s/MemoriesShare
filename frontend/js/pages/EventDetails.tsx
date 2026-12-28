@@ -3,10 +3,12 @@ import {
   CheckCircle,
   Clock,
   Copy,
+  Download,
   FolderOpen,
   HelpCircle,
   Link2,
   MapPin,
+  MonitorPlay,
   Navigation,
   Pencil,
   QrCode,
@@ -33,10 +35,14 @@ import {
 } from '@/js/api';
 import CreateAlbumModal from '@/js/components/CreateAlbumModal';
 import EditEventModal from '@/js/components/EditEventModal';
+import ExportZipStatus from '@/js/components/ExportZipStatus';
+import GuestLinksCard from '@/js/components/GuestLinksCard';
 import InviteGuestModal from '@/js/components/InviteGuestModal';
 import ParticipantList from '@/js/components/ParticipantList';
 import { Alert, Badge, Button, Card, ConfirmDialog, LoadingSpinner, PageLayout, StatCard } from '@/js/components/ui';
 import { useAuth } from '@/js/context/AuthContext';
+import { resolveEventRole } from '@/js/hooks/useEventRole';
+import { useMediaExport } from '@/js/hooks/useMediaExport';
 import { extractBackendErrorMessage, formatDate, formatTime } from '@/js/utils';
 
 const DEFAULT_TTL_HOURS = 24;
@@ -69,6 +75,7 @@ const EventDetails = () => {
   const [isUpdatingRsvp, setIsUpdatingRsvp] = useState(false);
   const [participantRefreshKey, setParticipantRefreshKey] = useState(0);
   const [showRsvpButtons, setShowRsvpButtons] = useState(false);
+  const mediaExport = useMediaExport(eventUuid);
 
   useEffect(() => {
     const loadEventDetails = async (): Promise<void> => {
@@ -111,9 +118,20 @@ const EventDetails = () => {
     loadEventDetails();
   }, [eventUuid]);
 
-  const isOwner = Boolean(user && eventDetails && eventDetails.owner_id === user.id);
-  const userRole = myRsvp?.role?.toLowerCase() ?? '';
-  const canModify = isOwner || userRole === 'moderator';
+  const { isOwner, isModerator, canManage: canModify } = resolveEventRole(user?.id, eventDetails?.owner_id, myRsvp?.role);
+
+  // Any participant may export; the owner has no RSVP record in some responses.
+  const canExport = isOwner || Boolean(myRsvp);
+
+  const handleParticipantRemoved = async (): Promise<void> => {
+    if (!eventUuid) return;
+    try {
+      const { data } = await getEventDetails(eventUuid);
+      if ('event_uuid' in data) setEventDetails(data);
+    } catch {
+      // Counts refresh on the next page load.
+    }
+  };
 
   const resetFeedback = (): void => {
     setStatusMessage(null);
@@ -232,11 +250,28 @@ const EventDetails = () => {
                 <h1 className="text-3xl font-bold tracking-tight text-ink">{eventDetails.event_name}</h1>
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-2">
-                <Badge variant={isOwner ? 'owner' : userRole === 'moderator' ? 'moderator' : 'guest'} />
+                <Badge variant={isOwner ? 'owner' : isModerator ? 'moderator' : 'guest'} />
                 <Badge variant={eventDetails.is_public ? 'public' : 'private'} />
               </div>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="secondary"
+                onClick={() => navigate(`/events/${eventDetails.event_uuid}/slideshow`)}
+                icon={<MonitorPlay className="h-4 w-4" />}
+              >
+                Slideshow
+              </Button>
+              {canExport && (
+                <Button
+                  variant="secondary"
+                  onClick={mediaExport.start}
+                  isLoading={mediaExport.phase === 'working'}
+                  icon={<Download className="h-4 w-4" />}
+                >
+                  Download ZIP
+                </Button>
+              )}
               {canModify && (
                 <Button variant="secondary" onClick={() => setShowEditModal(true)} icon={<Pencil className="h-4 w-4" />}>
                   Edit
@@ -261,6 +296,8 @@ const EventDetails = () => {
               <Alert variant="success" onDismiss={() => setStatusMessage(null)}>{statusMessage}</Alert>
             </div>
           )}
+
+          <ExportZipStatus mediaExport={mediaExport} />
 
           {/* Stats bar */}
           <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -324,7 +361,9 @@ const EventDetails = () => {
                 eventUuid={eventDetails.event_uuid}
                 canModify={canModify}
                 showEmails={canModify}
+                isOwner={isOwner}
                 onInviteClick={() => setShowInviteModal(true)}
+                onRemoved={handleParticipantRemoved}
               />
 
               {/* Albums */}
@@ -429,6 +468,9 @@ const EventDetails = () => {
                   )}
                 </Card>
               )}
+
+              {/* Guest QR links (no-account upload) */}
+              {canModify && <GuestLinksCard eventUuid={eventDetails.event_uuid} eventName={eventDetails.event_name} />}
 
               {/* Invite QR card */}
               {canModify && (

@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { NavLink } from 'react-router';
 
 import { authLogout } from '@/js/api';
+import ConfirmDialog from '@/js/components/ui/ConfirmDialog';
 import ThemeToggle from '@/js/components/ui/ThemeToggle';
 import { useAuth } from '@/js/context/AuthContext';
 import { clearAuthTokens, getRefreshToken } from '@/js/utils';
@@ -18,6 +19,9 @@ const navLinkClass = ({ isActive }: { isActive: boolean }): string =>
 const TopNav = () => {
   const { user, isAuthenticated } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showGuestLogoutDialog, setShowGuestLogoutDialog] = useState(false);
+  // Anonymous guests cannot create events or edit an account, and cannot sign back in.
+  const isGuest = Boolean(user?.is_anonymous_guest);
 
   const onLogout = async () => {
     const refreshToken = getRefreshToken();
@@ -29,6 +33,11 @@ const TopNav = () => {
       clearAuthTokens();
       window.location.href = '/login';
     }
+  };
+
+  const onLogoutClick = () => {
+    if (isGuest) setShowGuestLogoutDialog(true);
+    else onLogout();
   };
 
   const userInitial = (user?.display_name || user?.email || '?')[0].toUpperCase();
@@ -56,10 +65,12 @@ const TopNav = () => {
                   <PartyPopper className="h-4 w-4" />
                   My Events
                 </NavLink>
-                <NavLink className={navLinkClass} to="/events/new">
-                  <CalendarPlus className="h-4 w-4" />
-                  Create
-                </NavLink>
+                {!isGuest && (
+                  <NavLink className={navLinkClass} to="/events/new">
+                    <CalendarPlus className="h-4 w-4" />
+                    Create
+                  </NavLink>
+                )}
               </div>
             )}
           </div>
@@ -75,15 +86,18 @@ const TopNav = () => {
                   </div>
                   <span className="max-w-[10rem] truncate text-sm text-ink-muted">
                     {user?.display_name || user?.email}
+                    {isGuest && ' (guest)'}
                   </span>
-                  <NavLink className={navLinkClass} to="/settings">
-                    <Settings className="h-4 w-4" />
-                    Settings
-                  </NavLink>
+                  {!isGuest && (
+                    <NavLink className={navLinkClass} to="/settings">
+                      <Settings className="h-4 w-4" />
+                      Settings
+                    </NavLink>
+                  )}
                   <button
                     className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-ink-muted transition-all duration-150 hover:bg-crimson-100 hover:text-crimson-700"
                     type="button"
-                    onClick={onLogout}
+                    onClick={onLogoutClick}
                   >
                     <LogOut className="h-4 w-4" />
                     Logout
@@ -122,26 +136,30 @@ const TopNav = () => {
               <PartyPopper className="h-4 w-4" />
               My Events
             </NavLink>
-            <NavLink
-              className={navLinkClass}
-              to="/events/new"
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              <CalendarPlus className="h-4 w-4" />
-              Create Event
-            </NavLink>
-            <NavLink
-              className={navLinkClass}
-              to="/settings"
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              <Settings className="h-4 w-4" />
-              Settings
-            </NavLink>
+            {!isGuest && (
+              <>
+                <NavLink
+                  className={navLinkClass}
+                  to="/events/new"
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <CalendarPlus className="h-4 w-4" />
+                  Create Event
+                </NavLink>
+                <NavLink
+                  className={navLinkClass}
+                  to="/settings"
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <Settings className="h-4 w-4" />
+                  Settings
+                </NavLink>
+              </>
+            )}
             <button
               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-ink-muted transition hover:bg-crimson-100 hover:text-crimson-700"
               type="button"
-              onClick={onLogout}
+              onClick={onLogoutClick}
             >
               <LogOut className="h-4 w-4" />
               Logout
@@ -149,6 +167,15 @@ const TopNav = () => {
           </div>
         )}
       </nav>
+      {showGuestLogoutDialog && (
+        <ConfirmDialog
+          title="Leave guest session?"
+          message="You joined without an account, so you cannot sign back in. To return you would scan the event QR code again and join as a new guest."
+          confirmLabel="Leave"
+          onConfirm={onLogout}
+          onCancel={() => setShowGuestLogoutDialog(false)}
+        />
+      )}
     </header>
   );
 };

@@ -319,6 +319,20 @@
 .animate-float     { animation: float     3.2s ease-in-out infinite; }
 .animate-pulse-soft{ animation: pulse-soft 2s ease-in-out infinite; }
 
+/* Slideshow cross-dissolve */
+@keyframes slideshow-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes slideshow-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+
+.animate-slideshow-in  { animation: slideshow-in  1.2s ease-in-out both; }
+.animate-slideshow-out { animation: slideshow-out 1.2s ease-in-out both; }
+
 /* =========================================================================
  * Accessibility — honor reduced-motion
  * ======================================================================= */
