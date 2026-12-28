@@ -8,6 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.dal.user_dal import UserDAL
+from apps.accounts.exceptions import AnonymousGuestRestrictedError
 from apps.accounts.models.custom_user import CustomUser
 from apps.shared.exceptions.user_exceptions import EmailAlreadyExistsError
 from apps.shared.exceptions.user_exceptions import GuestInviteRegisteredConflictError
@@ -16,6 +17,8 @@ from apps.shared.exceptions.user_exceptions import UserCreationError
 from apps.shared.exceptions.user_exceptions import UserValidationError
 
 logger = logging.getLogger(__name__)
+
+PROFILE_UPDATABLE_FIELDS = frozenset({'first_name', 'last_name', 'guest_name', 'preferred_login_method'})
 
 
 class UserService:
@@ -51,9 +54,10 @@ class UserService:
             UserValidationError: If validation fails
             UserCreationError: If creation fails
         """
+        email = email.strip().lower()
         try:
-            if self.dal.get_by_email(email, registered_only=True):
-                msg = f'Registered user with email {email} already exists'
+            if self.dal.email_exists(email):
+                msg = f'User with email {email} already exists'
                 raise EmailAlreadyExistsError(msg)
 
             self._validate_registered_user_data(email, password, first_name, last_name)
@@ -94,6 +98,7 @@ class UserService:
         If a user with this email already exists (registered or guest),
         returns the existing user. Otherwise creates a new guest user.
         """
+        guest_email = (guest_email or '').strip().lower()
         try:
             self._validate_guest_user_data(guest_name, guest_email)
 
@@ -134,6 +139,19 @@ class UserService:
             raise UserCreationError(msg)
 
     @transaction.atomic
+    def create_anonymous_guest(self, guest_name: str, invite_token_used: str) -> CustomUser:
+        """guest_name must already be sanitised at the request boundary."""
+        return self.dal.create_anonymous_guest(guest_name=guest_name, invite_token_used=invite_token_used)
+
+    @transaction.atomic
+    def deactivate_anonymous_guest(self, user: CustomUser) -> None:
+        """Lock out an email-less guest: deactivate (kills access tokens) and blacklist refresh tokens."""
+        if not user.is_anonymous_guest:
+            return
+        self.dal.update_user(user, is_active=False)
+        self.dal.blacklist_outstanding_tokens(user)
+
+    @transaction.atomic
     def convert_guest_to_registered(
         self,
         guest_user: CustomUser,
@@ -163,6 +181,7 @@ class UserService:
             EmailAlreadyExistsError: If email is already in use
             UserCreationError: If conversion fails
         """
+        email = email.strip().lower()
         try:
             if guest_user.is_registered:
                 msg = 'User is already registered'
@@ -267,14 +286,18 @@ class UserService:
             UserValidationError: If validation fails
             UserCreationError: If update fails
         """
+        if user.is_anonymous_guest:
+            raise AnonymousGuestRestrictedError
         try:
-            self._validate_profile_update(user, update_fields)
+            self._validate_profile_update(update_fields)
 
             updated_user = self.dal.update_user(user, **update_fields)
 
             logger.info(f'Updated profile for user {user.id}')
             return updated_user
 
+        except UserValidationError:
+            raise
         except ValidationError as e:
             logger.exception(f'Validation error updating user profile: {e}')
             raise UserValidationError(str(e))
@@ -284,15 +307,21 @@ class UserService:
             raise UserCreationError(msg)
 
     @transaction.atomic
-    def set_account_password(self, user: CustomUser, password: str) -> CustomUser:
-        """Set or replace the user's password.
+    def set_account_password(self, user: CustomUser, password: str, current_password: str | None = None) -> CustomUser:
+        """Set or replace the user's password and revoke existing refresh tokens.
 
         If the user previously had no password (passwordless account), flips
-        `is_registered=True` so the model invariant holds. After this the
-        user can log in with either password or the passwordless code flow.
+        `is_registered=True` so the model invariant holds. Replacing an
+        existing password requires `current_password`.
         """
+        if user.is_anonymous_guest:
+            raise AnonymousGuestRestrictedError
         if not password or len(password) < 8:
             msg = 'Password must be at least 8 characters long'
+            raise UserValidationError(msg)
+
+        if user.has_usable_password() and not (current_password and user.check_password(current_password)):
+            msg = 'Current password is incorrect'
             raise UserValidationError(msg)
 
         user.set_password(password)
@@ -302,6 +331,7 @@ class UserService:
             if user.preferred_login_method == CustomUser.LoginMethod.PASSWORDLESS:
                 user.preferred_login_method = CustomUser.LoginMethod.PASSWORD
         user.save()
+        self.dal.blacklist_outstanding_tokens(user)
 
         logger.info(f'Password set on account {user.id} ({user.email})')
         return user
@@ -431,21 +461,10 @@ class UserService:
         if errors:
             raise ValidationError(errors)
 
-    def _validate_profile_update(self, user: CustomUser, update_fields: dict[str, Any]) -> None:
-        """Validate profile update fields"""
-        forbidden_fields = ['id', 'user_uuid', 'is_registered', 'password']
-        for field in forbidden_fields:
-            if field in update_fields:
-                msg = f"Field '{field}' cannot be updated through profile update"
-                raise ValidationError(msg)
-
-        if 'email' in update_fields and user.is_registered:
-            new_email = update_fields['email']
-            if not new_email or '@' not in new_email:
-                msg = 'Valid email address is required for registered users'
-                raise ValidationError(msg)
-
-            existing_user = self.dal.get_by_email(new_email, registered_only=True)
-            if existing_user and existing_user.id != user.id:
-                msg = 'Email address is already in use'
-                raise ValidationError(msg)
+    @staticmethod
+    def _validate_profile_update(update_fields: dict[str, Any]) -> None:
+        """Allowlist: privilege, status, identity and credential fields are never profile-writable."""
+        disallowed = sorted(set(update_fields) - PROFILE_UPDATABLE_FIELDS)
+        if disallowed:
+            msg = f'Fields cannot be updated through profile update: {', '.join(disallowed)}'
+            raise UserValidationError(msg)

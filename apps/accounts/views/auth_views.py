@@ -2,18 +2,21 @@ import logging
 
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.utils import inline_serializer
-from rest_framework import status
 from rest_framework import serializers as drf_serializers
+from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.decorators import permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from apps.accounts.exceptions import AnonymousGuestRestrictedError
 from apps.accounts.serializers import CustomTokenObtainPairSerializer
+from apps.accounts.serializers import CustomTokenRefreshSerializer
 from apps.accounts.serializers import LoginMethodsRequestSerializer
 from apps.accounts.serializers import LoginMethodsResponseSerializer
 from apps.accounts.serializers import PasswordlessRequestSerializer
@@ -166,15 +169,44 @@ class CustomTokenObtainPairView(TokenObtainPairView):
 class CustomTokenRefreshView(TokenRefreshView):
     """JWT token refresh view"""
 
+    serializer_class = CustomTokenRefreshSerializer
+
 
 @extend_schema(tags=['Authentication'])
 class UserRegistrationView(BaseAuthAPIView):
-    """User registration with JWT tokens"""
+    """User registration with JWT tokens, behind IP and email sliding-window limits."""
 
     permission_classes = [AllowAny]
 
+    REGISTER_EMAIL_LIMIT = 3
+    REGISTER_EMAIL_WINDOW_SECONDS = 3600
+    REGISTER_IP_LIMIT = 10
+    REGISTER_IP_WINDOW_SECONDS = 3600
+
+    def _enforce_rate_limits(self, request) -> Response | None:
+        limiter = self._get_rate_limiter()
+        ip = self._get_client_ip(request)
+        email = (request.data or {}).get('email', '')
+        if ip:
+            allowed, info = limiter.check_custom_rate_limit(
+                'register_ip', ip, self.REGISTER_IP_LIMIT, self.REGISTER_IP_WINDOW_SECONDS
+            )
+            if not allowed:
+                return self._rate_limit_response(int(info.get('retry_after_seconds', 0)))
+        if isinstance(email, str) and email.strip():
+            allowed, info = limiter.check_custom_rate_limit(
+                'register_email', email.strip().lower(), self.REGISTER_EMAIL_LIMIT, self.REGISTER_EMAIL_WINDOW_SECONDS
+            )
+            if not allowed:
+                return self._rate_limit_response(int(info.get('retry_after_seconds', 0)))
+        return None
+
     def post(self, request):
         """Register new user and return tokens"""
+        limited = self._enforce_rate_limits(request)
+        if limited is not None:
+            return limited
+
         serializer = UserRegistrationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -336,10 +368,13 @@ class SetPasswordView(BaseAuthAPIView):
         serializer = SetPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            UserService().set_account_password(
+            user = UserService().set_account_password(
                 user=request.user,
                 password=serializer.validated_data['password'],
+                current_password=serializer.validated_data.get('current_password'),
             )
+        except AnonymousGuestRestrictedError:
+            raise
         except Exception as exc:
             logger.exception(f'Legacy set-password failed for user {request.user.id}: {exc}')
             return Response(
@@ -347,10 +382,13 @@ class SetPasswordView(BaseAuthAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        refresh = RefreshToken.for_user(user)
         response = Response(
             {
                 'message': 'Password set successfully.',
                 'deprecation': 'Use POST /accounts/profile/set-password/ instead.',
+                'access': str(refresh.access_token),
+                'refresh': str(refresh),
             },
             status=status.HTTP_200_OK,
         )

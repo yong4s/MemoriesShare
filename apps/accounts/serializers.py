@@ -1,15 +1,21 @@
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from rest_framework import serializers
+from rest_framework_simplejwt.exceptions import InvalidToken
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.tokens import RefreshToken
 
+from apps.accounts.dal.user_dal import UserDAL
 from apps.accounts.models import CustomUser
+from apps.accounts.services.auth_service import AuthService
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     """Custom JWT token serializer with user data"""
 
     def validate(self, attrs):
+        attrs[self.username_field] = attrs[self.username_field].strip().lower()
         data = super().validate(attrs)
         data['user'] = {
             'id': self.user.id,
@@ -37,7 +43,8 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
         fields = ('email', 'password', 'password_confirm', 'first_name', 'last_name')
 
     def validate_email(self, value):
-        if CustomUser.objects.filter(email=value).exists():
+        value = value.strip().lower()
+        if UserDAL().email_exists(value):
             msg = 'User with this email already exists.'
             raise serializers.ValidationError(msg)
         return value
@@ -101,6 +108,9 @@ class UserProfileSerializer(serializers.ModelSerializer):
             'is_anonymous_guest',
             'has_password',
             'password_changed_at',
+            'email',
+            'is_staff',
+            'is_active',
         )
 
     def get_has_password(self, obj: CustomUser) -> bool:
@@ -172,6 +182,7 @@ class PasswordlessVerifySerializer(serializers.Serializer):
 class SetPasswordSerializer(serializers.Serializer):
     """Serializer for setting password for passwordless users"""
 
+    current_password = serializers.CharField(write_only=True, required=False, allow_blank=True)
     password = serializers.CharField(write_only=True, min_length=8)
     password_confirm = serializers.CharField(write_only=True)
 
@@ -204,3 +215,12 @@ class LoginMethodsResponseSerializer(serializers.Serializer):
     password = serializers.BooleanField()
     passwordless = serializers.BooleanField()
     preferred = serializers.ChoiceField(choices=CustomUser.LoginMethod.choices)
+
+
+class CustomTokenRefreshSerializer(TokenRefreshSerializer):
+    """Rejects refresh tokens issued before the user's last password change."""
+
+    def validate(self, attrs):
+        if AuthService().is_refresh_token_stale(RefreshToken(attrs['refresh'])):
+            raise InvalidToken
+        return super().validate(attrs)

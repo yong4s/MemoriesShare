@@ -5,9 +5,9 @@ from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from apps.accounts.exceptions import AnonymousGuestRestrictedError
 from apps.accounts.permissions import CanModifyUserAccount
 from apps.accounts.permissions import IsUserOwner
 from apps.accounts.serializers import PasswordChangeSerializer
@@ -57,6 +57,8 @@ class UserProfileView(BaseUserAPIView):
                 logger.info(f'User {request.user.email} updated profile')
                 return Response(UserProfileSerializer(updated_user).data)
 
+            except AnonymousGuestRestrictedError:
+                raise
             except Exception as e:
                 return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -68,14 +70,11 @@ class AccountPasswordView(BaseUserAPIView):
     """Set or replace the authenticated user's password.
 
     Primary entry point for users who signed up via passwordless flow and
-    now wish to add a password, as well as for users who want to reset
-    their password without knowing the old one (use PasswordChangeView
-    when the old password is known).
+    now wish to add a password. Replacing an existing password requires
+    `current_password`.
 
-    On success, rotates JWT tokens — old refresh tokens issued before the
-    password change remain valid only until their natural expiry, but the
-    caller is given a fresh pair. If the client supplies the current
-    refresh token in the request body, it is blacklisted.
+    On success all existing refresh tokens are revoked and the caller is
+    given a fresh pair.
     """
 
     permission_classes = [IsAuthenticated]
@@ -89,22 +88,18 @@ class AccountPasswordView(BaseUserAPIView):
             user = self.get_service().set_account_password(
                 user=request.user,
                 password=serializer.validated_data['password'],
+                current_password=serializer.validated_data.get('current_password'),
             )
         except UserValidationError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except AnonymousGuestRestrictedError:
+            raise
         except Exception:
             logger.exception('set_account_password failed for user %s', request.user.id)
             return Response(
                 {'error': 'Failed to set password'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-
-        presented_refresh = (request.data or {}).get('refresh')
-        if presented_refresh:
-            try:
-                RefreshToken(presented_refresh).blacklist()
-            except TokenError:
-                logger.info('Ignored invalid refresh token during password set')
 
         refresh = RefreshToken.for_user(user)
         logger.info('Password set via profile for user %s', user.email)
@@ -130,21 +125,16 @@ class PasswordChangeView(BaseUserAPIView):
 
         if serializer.is_valid():
             try:
-                success = self.get_auth_service().change_password(
+                tokens = self.get_auth_service().change_password(
                     user=request.user,
                     old_password=serializer.validated_data['old_password'],
                     new_password=serializer.validated_data['new_password'],
                 )
 
-                if success:
-                    logger.info(f'User {request.user.email} changed password')
-                    return Response(
-                        {'message': 'Password changed successfully'},
-                        status=status.HTTP_200_OK,
-                    )
+                logger.info(f'User {request.user.email} changed password')
                 return Response(
-                    {'error': 'Failed to change password'},
-                    status=status.HTTP_400_BAD_REQUEST,
+                    {'message': 'Password changed successfully', **tokens},
+                    status=status.HTTP_200_OK,
                 )
 
             except Exception as e:
