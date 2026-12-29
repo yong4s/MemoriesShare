@@ -13,10 +13,11 @@ class AlbumDAL:
 
     @handle_db_errors(model_name='Album')
     def get_by_uuid_with_relations(self, album_uuid) -> Album:
-        """Get album by UUID with related event and owner participants pre-loaded."""
+        """Get album by UUID with file_count, related event and participants pre-loaded."""
         return (
             Album.objects.select_related('event')
             .prefetch_related('event__participants_through__user')
+            .with_file_counts()
             .get(album_uuid=album_uuid)
         )
 

@@ -104,6 +104,14 @@ class InvitationError(APIException):
     default_code = 'invitation_error'
 
 
+class AnonymousGuestRestrictedError(APIException):
+    """Anonymous (email-less) guest attempted an account-level action."""
+
+    status_code = 403
+    default_detail = 'Guest accounts cannot perform this action.'
+    default_code = 'guest_account_restricted'
+
+
 class InvitationExpiredError(APIException):
     """Exception raised when invitation has expired."""
 

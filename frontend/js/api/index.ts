@@ -48,6 +48,8 @@ export interface SetPasswordResponse {
 
 export interface ChangePasswordResponse {
   message: string;
+  access: string;
+  refresh: string;
 }
 
 export interface UpdateProfileRequest {
@@ -454,6 +456,8 @@ export interface MediaFileItem {
   album_uuid: string;
   created_at: string;
   thumbnail_url: string | null;
+  /** Uploader's user id. */
+  uploaded_by_id?: number;
 }
 
 export interface MediaFileListResponse {
@@ -508,3 +512,136 @@ export const deleteMediaFile = (fileUuid: string): Promise<AxiosResponse<void>> 
 
 export const confirmMediaUpload = (payload: MediaUploadConfirmRequest): Promise<AxiosResponse<void>> =>
   client.instance.post<void>('/mediafiles/files/uploaded/', payload);
+
+// ── Guest links ─────────────────────────────────────────────────────────────
+
+export type GuestLinkStatus = 'active' | 'revoked' | 'expired' | 'full';
+
+export interface GuestLink {
+  link_uuid: string;
+  label: string;
+  expires_at: string;
+  max_guests: number;
+  guests_joined: number;
+  revoked_at: string | null;
+  status: GuestLinkStatus;
+  is_active: boolean;
+  created_at: string;
+}
+
+/** Creation response: token and join_url are returned only here, once. */
+export interface GuestLinkCreated extends GuestLink {
+  token: string;
+  join_url: string;
+}
+
+export interface GuestLinkListResponse {
+  guest_links: GuestLink[];
+  count: number;
+}
+
+export interface GuestLinkCreateRequest {
+  label?: string;
+  expires_at?: string;
+  max_guests?: number;
+}
+
+export interface GuestLinkPreviewResponse {
+  event_name: string;
+  date: string;
+  time: string | null;
+  all_day: boolean;
+}
+
+export interface GuestLinkJoinResponse {
+  access: string;
+  refresh: string;
+  user: {
+    id: number;
+    display_name: string;
+    is_guest: boolean;
+    is_registered: boolean;
+    is_anonymous_guest: boolean;
+  };
+  event: { event_uuid: string; event_name: string };
+  participant_id: number;
+}
+
+export const listGuestLinks = (eventUuid: string): Promise<AxiosResponse<GuestLinkListResponse>> =>
+  client.instance.get<GuestLinkListResponse>(`/events/${eventUuid}/guest-links/`);
+
+export const createGuestLink = (
+  eventUuid: string,
+  payload: GuestLinkCreateRequest,
+): Promise<AxiosResponse<GuestLinkCreated>> =>
+  client.instance.post<GuestLinkCreated>(`/events/${eventUuid}/guest-links/`, payload);
+
+export const revokeGuestLink = (eventUuid: string, linkUuid: string): Promise<AxiosResponse<void>> =>
+  client.instance.delete(`/events/${eventUuid}/guest-links/${linkUuid}/`);
+
+export const previewGuestLink = (token: string): Promise<AxiosResponse<GuestLinkPreviewResponse>> =>
+  client.instance.post<GuestLinkPreviewResponse>('/events/guest-links/preview/', { token });
+
+export const joinByGuestLink = (token: string, displayName: string): Promise<AxiosResponse<GuestLinkJoinResponse>> =>
+  client.instance.post<GuestLinkJoinResponse>('/events/guest-links/join/', { token, display_name: displayName });
+
+export const removeEventParticipant = (eventUuid: string, participantId: number): Promise<AxiosResponse<void>> =>
+  client.instance.delete(`/events/${eventUuid}/participants/${participantId}/`);
+
+// ── ZIP export ──────────────────────────────────────────────────────────────
+
+export type MediaExportStatus = 'pending' | 'processing' | 'ready' | 'failed' | 'expired';
+
+export interface MediaExport {
+  export_uuid: string;
+  status: MediaExportStatus;
+  event_uuid: string;
+  album_uuid: string | null;
+  file_count: number | null;
+  skipped_count: number | null;
+  archive_size: number | null;
+  error_code: string | null;
+  created_at: string;
+  completed_at: string | null;
+  expires_at: string | null;
+  /** Set only when ready; valid for download_url_expires_in seconds. */
+  download_url: string | null;
+  download_url_expires_in: number | null;
+}
+
+export const requestMediaExport = (payload: {
+  event_uuid: string;
+  album_uuid?: string;
+}): Promise<AxiosResponse<MediaExport>> => client.instance.post<MediaExport>('/mediafiles/exports/', payload);
+
+export const getMediaExport = (exportUuid: string): Promise<AxiosResponse<MediaExport>> =>
+  client.instance.get<MediaExport>(`/mediafiles/exports/${exportUuid}/`);
+
+// ── Slideshow feed ──────────────────────────────────────────────────────────
+
+export interface SlideshowItem {
+  file_uuid: string;
+  album_uuid: string;
+  file_type: string;
+  created_at: string;
+  image_url: string;
+  /** May not resolve for a few seconds after upload. */
+  thumbnail_url: string | null;
+}
+
+export interface SlideshowFeedResponse {
+  items: SlideshowItem[];
+  next_cursor: string | null;
+  has_more: boolean;
+}
+
+export interface SlideshowFeedParams {
+  event_uuid?: string;
+  album_uuid?: string;
+  after?: string;
+  order?: 'asc' | 'desc';
+  limit?: number;
+}
+
+export const getSlideshowFeed = (params: SlideshowFeedParams): Promise<AxiosResponse<SlideshowFeedResponse>> =>
+  client.instance.get<SlideshowFeedResponse>('/mediafiles/', { params: { feed: 'slideshow', ...params } });

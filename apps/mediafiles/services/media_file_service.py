@@ -1,8 +1,15 @@
 import logging
 import os
+import re
 import uuid
+from datetime import datetime
+from datetime import timedelta
 
+from django.conf import settings
+from django.core import signing
 from django.db import transaction
+from django.db.models import QuerySet
+from django.utils import timezone
 
 from apps.accounts.dal.user_dal import UserDAL
 from apps.accounts.models import CustomUser
@@ -15,17 +22,31 @@ from apps.events.services.permission_service import EventPermissionService
 from apps.mediafiles.dal.media_file_dal import MediaFileDAL
 from apps.mediafiles.exceptions import AlbumNotFoundForMediaError
 from apps.mediafiles.exceptions import FileOwnershipError
+from apps.mediafiles.exceptions import MediaFileAlreadyConfirmedError
 from apps.mediafiles.exceptions import MediaFilePermissionError
+from apps.mediafiles.exceptions import SlideshowCursorError
 from apps.mediafiles.exceptions import UnsupportedFileTypeError
+from apps.mediafiles.exceptions import UploadKeyMismatchError
+from apps.mediafiles.models import MediaFile
 from apps.mediafiles.services.media_file_s3_service import MediaFileS3Service
 from apps.mediafiles.tasks import cleanup_media_file_s3_task
 from apps.mediafiles.tasks import generate_thumbnail_task
 from apps.mediafiles.utils.thumbnail import derive_thumbnail_key
+from apps.mediafiles.utils.thumbnail import IMAGE_MIME_TYPES
 from apps.mediafiles.utils.thumbnail import is_image_mime_type
 from apps.shared.exceptions import ResourceNotFoundError
-from apps.shared.utils.uuid_utils import S3KeyGenerator
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_PAGE_LIMIT = 50
+SLIDESHOW_DEFAULT_LIMIT = 30
+SLIDESHOW_CURSOR_SALT = 'mediafiles.slideshow'
+
+_EXTENSION_RE = re.compile(r'(\.[a-z0-9]{1,10})?')
+# Relative to '{event prefix}/albums/'.
+_UPLOAD_KEY_RE = re.compile(
+    r'(?P<album_uuid>[0-9a-f-]{36})/originals/(?P<user_uuid>[0-9a-f-]{36})/(?P<file_uuid>[0-9a-f-]{36})(\.[a-z0-9]{1,10})?'
+)
 
 ALLOWED_MIME_TYPES = [
     'image/jpeg',
@@ -66,21 +87,19 @@ class MediaFileService:
         self, user_id: int, event_uuid: str, album_uuid: str, file_name: str, content_type: str
     ) -> dict:
         """Generate presigned upload URL for a new file."""
-        event = self._get_event_with_access_check(event_uuid, user_id)
+        event = self._get_event_for_upload(event_uuid, user_id)
         album = self._get_album_for_event(album_uuid, event)
         user = self._get_user(user_id)
 
         self._validate_file_type(content_type)
 
         file_uuid = uuid.uuid4()
-        file_ext = os.path.splitext(file_name)[1] if file_name else ''
+        file_ext = os.path.splitext(file_name)[1].lower() if file_name else ''
+        if not _EXTENSION_RE.fullmatch(file_ext):
+            file_ext = ''
 
-        s3_key = S3KeyGenerator.generate_file_key(
-            user_uuid=str(user.user_uuid),
-            event_uuid=str(event.event_uuid),
-            album_uuid=str(album.album_uuid),
-            file_uuid=str(file_uuid),
-            file_extension=file_ext,
+        s3_key = (
+            f'{self._event_prefix(event)}/albums/{album.album_uuid}/originals/{user.user_uuid}/{file_uuid}{file_ext}'
         )
 
         presigned_post = self.s3_service.generate_upload_url(s3_key, content_type)
@@ -96,16 +115,97 @@ class MediaFileService:
             'expires_in': 3600,
         }
 
-    def get_files_for_event(self, event_uuid: str, user_id: int) -> list[dict]:
-        """Get all media files for an event."""
-        event = self._get_event_with_access_check(event_uuid, user_id)
-        files = self.dal.get_files_for_event(event)
-        return [self._serialize_file(f) for f in files]
+    def list_files(
+        self,
+        user_id: int,
+        event_uuid: str | None = None,
+        album_uuid: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> dict:
+        """List files of an event/album the user may view, or the user's own files.
 
-    def get_user_files(self, user_id: int) -> list[dict]:
-        """Get all media files owned by a user."""
-        files = self.dal.get_files_for_user(user_id)
-        return [self._serialize_file(f) for f in files]
+        Pagination applies only when ``limit`` or ``offset`` is given; the
+        response then also carries ``count``, ``limit`` and ``offset``.
+        """
+        if event_uuid:
+            event = self._get_event(event_uuid)
+            album = self._get_album_for_event(album_uuid, event) if album_uuid else None
+            queryset = self._viewable_files(event, album, user_id)
+        elif album_uuid:
+            album = self._get_album(album_uuid)
+            queryset = self._viewable_files(album.event, album, user_id)
+        else:
+            queryset = self.dal.get_files_for_user(user_id)
+
+        if limit is None and offset is None:
+            return {'files': [self._serialize_file(f) for f in queryset]}
+
+        limit = limit or DEFAULT_PAGE_LIMIT
+        offset = offset or 0
+        files, count = self.dal.paginate(queryset, limit, offset)
+        return {
+            'files': [self._serialize_file(f) for f in files],
+            'count': count,
+            'limit': limit,
+            'offset': offset,
+        }
+
+    def slideshow_feed(
+        self,
+        user_id: int,
+        *,
+        event_uuid: str | None = None,
+        album_uuid: str | None = None,
+        after: str | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> dict:
+        """Images added after ``after`` (opaque cursor), with the same view rules as ``list_files``.
+
+        Descending returns the newest ``limit`` items; older unseen items beyond that are skipped.
+        """
+        if event_uuid:
+            event = self._get_event(event_uuid)
+            album = self._get_album_for_event(album_uuid, event) if album_uuid else None
+        else:
+            album = self._get_album(str(album_uuid))
+            event = album.event
+        queryset = self._viewable_files(event, album, user_id)
+
+        limit = limit or SLIDESHOW_DEFAULT_LIMIT
+        salt = f'{SLIDESHOW_CURSOR_SALT}:{event.event_uuid}'
+        rows = self.dal.get_slideshow_page(
+            queryset,
+            image_types=IMAGE_MIME_TYPES,
+            after=_decode_slideshow_cursor(after, salt) if after else None,
+            descending=descending,
+            settled_before=timezone.now() - timedelta(seconds=_slideshow_settle_seconds()),
+            limit=limit + 1,
+        )
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+
+        next_cursor = after
+        if rows:
+            newest = rows[0] if descending else rows[-1]
+            next_cursor = signing.dumps([newest.created_at.isoformat(), newest.mediafilePK], salt=salt, compress=True)
+
+        return {
+            'items': [self._serialize_slide(f) for f in rows],
+            'next_cursor': next_cursor,
+            'has_more': has_more,
+        }
+
+    def _serialize_slide(self, media_file: MediaFile) -> dict:
+        return {
+            'file_uuid': str(media_file.file_uuid),
+            'album_uuid': str(media_file.album_id.album_uuid),
+            'file_type': media_file.file_type,
+            'created_at': media_file.created_at.isoformat(),
+            'image_url': self.s3_service.generate_thumbnail_url(media_file.S3_object_key),
+            'thumbnail_url': self.s3_service.generate_thumbnail_url(derive_thumbnail_key(media_file.S3_object_key)),
+        }
 
     def generate_download_url(self, file_uuid: str, user_id: int) -> dict:
         """Generate presigned download URL for a file."""
@@ -157,7 +257,7 @@ class MediaFileService:
         """
         media_file = self.dal.get_by_uuid_with_relations(file_uuid)
 
-        if media_file.user_id_id != user_id:
+        if not self.permission_service.can_delete_media(media_file.album_id.event, media_file.user_id_id, user_id):
             raise FileOwnershipError(action='delete')
 
         object_key = media_file.S3_object_key
@@ -168,6 +268,7 @@ class MediaFileService:
         transaction.on_commit(lambda: cleanup_media_file_s3_task.delay(object_key, thumbnail_key))
         logger.info('Deleted file %s by user %s', file_uuid, user_id)
 
+    @transaction.atomic
     def process_uploaded_file_by_uuid(
         self,
         event_uuid: str,
@@ -178,31 +279,30 @@ class MediaFileService:
         album_uuid: str | None = None,
         file_name: str | None = None,
     ) -> dict:
-        """Process uploaded file: create DB record and run post-upload tasks."""
-        event = self._get_event_with_access_check(event_uuid, user_id)
+        """Confirm an upload: the key must be one issued to this user for this event, and exist in S3."""
+        event = self._get_event_for_upload(event_uuid, user_id)
+        user = self._get_user(user_id)
 
-        if not self._validate_file_access_by_key(s3_key, user_id, event):
+        match = self._match_upload_key(s3_key, event)
+        if match is None or match['user_uuid'] != user.user_uuid:
             raise MediaFilePermissionError(action='confirm_upload')
 
-        album = self._resolve_album(event, album_uuid, s3_key)
-        if not album:
-            raise AlbumNotFoundForMediaError()
+        album = self._get_album_for_event(str(match['album_uuid']), event)
+        if album_uuid and _as_uuid(album_uuid) != album.album_uuid:
+            raise UploadKeyMismatchError(field='album_uuid')
+        if file_uuid and _as_uuid(file_uuid) != match['file_uuid']:
+            raise UploadKeyMismatchError(field='file_uuid')
+
+        if self.dal.exists_by_s3_key(s3_key):
+            raise MediaFileAlreadyConfirmedError()
+
+        file_size = int(self.s3_service.head_uploaded_object(s3_key)['content_length'])
 
         if not file_name:
             file_name = os.path.basename(s3_key)
 
-        # Fetch the real size from S3 (head_object). Failure is non-fatal —
-        # the file row is still useful with size=0; the backfill command can
-        # repair it later.
-        file_size = 0
-        try:
-            metadata = self.s3_service.get_metadata(s3_key)
-            file_size = int(metadata.get('content_length') or 0)
-        except Exception:
-            logger.exception('Could not fetch S3 ContentLength for %s', s3_key)
-
         media_file = self.dal.create({
-            'file_uuid': file_uuid or uuid.uuid4(),
+            'file_uuid': match['file_uuid'],
             'file_name': file_name,
             'album_id': album,
             'user_id_id': user_id,
@@ -221,8 +321,8 @@ class MediaFileService:
         )
 
         if is_image_mime_type(file_type):
-            generate_thumbnail_task.delay(str(media_file.file_uuid))
-            logger.info('Dispatched thumbnail generation for %s', media_file.file_uuid)
+            media_file_uuid = str(media_file.file_uuid)
+            transaction.on_commit(lambda: generate_thumbnail_task.delay(media_file_uuid))
 
         return {
             'file_uuid': str(media_file.file_uuid),
@@ -252,19 +352,41 @@ class MediaFileService:
             'album_uuid': str(album.album_uuid) if album else None,
             'created_at': media_file.created_at.isoformat() if media_file.created_at else None,
             'thumbnail_url': thumbnail_url,
+            'uploaded_by_id': media_file.user_id_id,
         }
 
-    def _get_event_with_access_check(self, event_uuid: str, user_id: int) -> Event:
-        """Get event by UUID and validate user access."""
+    def _get_event(self, event_uuid: str) -> Event:
+        """Get event by UUID with participants prefetched."""
         try:
-            event = self.event_dal.get_event_by_uuid_with_participants(event_uuid)
+            return self.event_dal.get_event_by_uuid_with_participants(event_uuid)
         except ResourceNotFoundError as exc:
             raise EventNotFoundError(str(event_uuid)) from exc
 
-        if not self.permission_service.has_event_access(event, user_id):
-            raise MediaFilePermissionError(action='access_event')
-
+    def _get_event_for_upload(self, event_uuid: str, user_id: int) -> Event:
+        """Get event and require upload rights (participant of any role)."""
+        event = self._get_event(event_uuid)
+        if not self.permission_service.can_upload_media(event, user_id):
+            raise MediaFilePermissionError(action='upload')
         return event
+
+    def _get_album(self, album_uuid: str) -> Album:
+        """Get album by UUID with its event and participants."""
+        try:
+            return self.album_dal.get_by_uuid_with_relations(album_uuid)
+        except ResourceNotFoundError as exc:
+            raise AlbumNotFoundForMediaError(str(album_uuid)) from exc
+
+    def _viewable_files(self, event: Event, album: Album | None, user_id: int) -> QuerySet[MediaFile]:
+        """Files of ``event`` (or one album) restricted to what the user may view."""
+        if album is not None:
+            if not self.permission_service.can_view_media(event, album, user_id):
+                raise MediaFilePermissionError(action='access_album')
+            return self.dal.get_files_for_event(event, album=album)
+        if self.permission_service.is_user_participant(event, user_id):
+            return self.dal.get_files_for_event(event)
+        if event.is_public:
+            return self.dal.get_files_for_event(event, public_albums_only=True)
+        raise MediaFilePermissionError(action='access_event')
 
     def _get_album_for_event(self, album_uuid: str, event: Event) -> Album:
         """Get album by UUID and verify it belongs to the event."""
@@ -281,46 +403,57 @@ class MediaFileService:
         return user
 
     def _validate_file_access(self, media_file, user_id: int) -> None:
-        """Check if user can access a file (owner or event participant)."""
+        """Uploader, or anyone allowed to view the file's album."""
         if media_file.user_id_id == user_id:
             return
 
-        event = media_file.album_id.event
-        if self.permission_service.has_event_access(event, user_id):
+        album = media_file.album_id
+        if self.permission_service.can_view_media(album.event, album, user_id):
             return
 
         raise MediaFilePermissionError(action='access_file')
 
-    def _validate_file_access_by_key(self, s3_key: str, user_id: int, event: Event) -> bool:
-        """Validate that an S3 key belongs to both the event and the requester.
+    @staticmethod
+    def _event_prefix(event: Event) -> str:
+        return event.s3_prefix or f'events/{event.event_uuid}'
 
-        Matching only the event is not enough: keys embed the owner's
-        ``user_uuid``, so an event participant could otherwise confirm a key
-        under another user's prefix in the same (e.g. public) event.
-        """
-        if s3_key.startswith('users/'):
-            parsed = S3KeyGenerator.parse_s3_key(s3_key)
-            user = self._get_user(user_id)
-            return parsed.get('event_uuid') == str(event.event_uuid) and parsed.get('user_uuid') == str(user.user_uuid)
-        return s3_key.startswith(f'user-bucket-{user_id}/{event.event_uuid}/')
+    def _match_upload_key(self, s3_key: str, event: Event) -> dict[str, uuid.UUID] | None:
+        """Parse a key in the layout generate_upload_url issues for ``event``; None if it doesn't match."""
+        prefix = f'{self._event_prefix(event)}/albums/'
+        if not s3_key.startswith(prefix):
+            return None
+        m = _UPLOAD_KEY_RE.fullmatch(s3_key[len(prefix) :])
+        if m is None:
+            return None
+        parts = {name: _as_uuid(m.group(name)) for name in ('album_uuid', 'user_uuid', 'file_uuid')}
+        if any(value is None for value in parts.values()):
+            return None
+        return parts  # type: ignore[return-value]
 
     def _validate_file_type(self, file_type: str) -> None:
         """Validate file MIME type."""
         if file_type not in ALLOWED_MIME_TYPES:
             raise UnsupportedFileTypeError(file_type)
 
-    def _resolve_album(self, event: Event, album_uuid: str | None, s3_key: str) -> Album | None:
-        """Resolve album from album_uuid or from s3_key, with fallback."""
-        if album_uuid:
-            album = self.album_dal.find_by_uuid_for_event(album_uuid, event)
-            if album is not None:
-                return album
-            logger.warning('Album %s not found for event %s', album_uuid, event.event_uuid)
 
-        parsed = S3KeyGenerator.parse_s3_key(s3_key)
-        if parsed.get('album_uuid'):
-            album = self.album_dal.find_by_uuid_for_event(parsed['album_uuid'], event)
-            if album is not None:
-                return album
+def _slideshow_settle_seconds() -> int:
+    """Rows newer than this are held back one poll, so a slower-committing earlier row is not skipped."""
+    return int(getattr(settings, 'MEDIA_SLIDESHOW_SETTLE_SECONDS', 2))
 
-        return self.album_dal.get_first_for_event(event)
+
+def _decode_slideshow_cursor(cursor: str, salt: str) -> tuple[datetime, int]:
+    try:
+        created_at_iso, pk = signing.loads(cursor, salt=salt)
+        created_at = datetime.fromisoformat(created_at_iso)
+    except (signing.BadSignature, ValueError, TypeError) as exc:
+        raise SlideshowCursorError from exc
+    if not isinstance(pk, int) or created_at.tzinfo is None:
+        raise SlideshowCursorError
+    return created_at, pk
+
+
+def _as_uuid(value: object) -> uuid.UUID | None:
+    try:
+        return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+    except ValueError:
+        return None

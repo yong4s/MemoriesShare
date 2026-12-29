@@ -51,9 +51,13 @@ interface EventMediaProps {
   files: MediaFileItem[] | null;
   hasError: boolean;
   onRetry: () => void;
+  /** Buttons beside the heading. */
+  actions: React.ReactNode;
+  /** Progress of an action, shown under the heading. */
+  status: React.ReactNode;
 }
 
-const EventMedia = ({ files, hasError, onRetry }: EventMediaProps) => {
+const EventMedia = ({ files, hasError, onRetry, actions, status }: EventMediaProps) => {
   const [showAll, setShowAll] = useState(false);
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -68,9 +72,13 @@ const EventMedia = ({ files, hasError, onRetry }: EventMediaProps) => {
 
   return (
     <section aria-labelledby="event-media-title" className="mt-12">
-      <h2 className={`mb-6 ${sectionTitle}`} id="event-media-title">
-        Photos and videos {media.length > 0 && <span className="font-normal text-ink-muted">{media.length}</span>}
-      </h2>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <h2 className={sectionTitle} id="event-media-title">
+          Photos and videos {media.length > 0 && <span className="font-normal text-ink-muted">{media.length}</span>}
+        </h2>
+        <div className="flex flex-wrap gap-2">{actions}</div>
+      </div>
+      {status}
 
       {hasError && (
         <div role="alert">

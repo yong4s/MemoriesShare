@@ -3,12 +3,17 @@ import React from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 
 import { EventListItem, EventListParams, getMediaFileDownloadUrl, listEvents, listMediaFiles } from '@/js/api';
+import { useAuth } from '@/js/context/AuthContext';
 import MyEvents from '@/js/pages/MyEvents';
 
 jest.mock('@/js/api', () => ({
   listEvents: jest.fn(),
   listMediaFiles: jest.fn(),
   getMediaFileDownloadUrl: jest.fn(),
+}));
+
+jest.mock('@/js/context/AuthContext', () => ({
+  useAuth: jest.fn(),
 }));
 
 const buildEvent = (name: string, date: string, overrides: Partial<EventListItem> = {}): EventListItem => ({
@@ -49,6 +54,18 @@ describe('MyEvents', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (listMediaFiles as jest.Mock).mockResolvedValue({ data: { files: [] } });
+    (useAuth as jest.Mock).mockReturnValue({ user: { id: 1 } });
+  });
+
+  test('shows only joined events to a guest without an account', async () => {
+    (useAuth as jest.Mock).mockReturnValue({ user: { id: 2, is_anonymous_guest: true } });
+    mockScopes({ all: [next] });
+    renderPage();
+
+    expect(await screen.findByRole('heading', { name: 'Launch Party' })).toBeInTheDocument();
+    expect(screen.getByText('Events you joined as a guest')).toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
   });
 
   test('features the next event and groups the rest', async () => {

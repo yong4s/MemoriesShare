@@ -2,12 +2,14 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router';
 
-import { listEventAlbums } from '@/js/api';
+import { getEventDetails, getMyRsvp, listEventAlbums } from '@/js/api';
 import AlbumList from '@/js/pages/AlbumList';
 
 jest.mock('@/js/api', () => ({
   listEventAlbums: jest.fn(),
   createAlbum: jest.fn(),
+  getEventDetails: jest.fn(),
+  getMyRsvp: jest.fn(),
 }));
 
 jest.mock('@/js/context/AuthContext', () => ({
@@ -30,6 +32,11 @@ jest.mock('react-router', () => {
 const EVENT_UUID = 'test-event-uuid';
 
 describe('AlbumList', () => {
+  beforeEach(() => {
+    (getEventDetails as jest.Mock).mockResolvedValue({ data: { owner_id: 1 } });
+    (getMyRsvp as jest.Mock).mockRejectedValue({ response: { status: 404 } });
+  });
+
   afterEach(() => {
     jest.clearAllMocks();
   });
@@ -97,7 +104,7 @@ describe('AlbumList', () => {
       expect(screen.getByText('No albums yet')).toBeInTheDocument();
     });
 
-    const createButtons = screen.getAllByText('Create Album');
+    const createButtons = await screen.findAllByText('Create Album');
     fireEvent.click(createButtons[0]);
 
     expect(screen.getByText('Album name')).toBeInTheDocument();

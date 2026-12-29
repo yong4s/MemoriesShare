@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router';
 
+import { authLogout } from '@/js/api';
 import TopNav from '@/js/components/TopNav';
 import { useAuth } from '@/js/context/AuthContext';
 import { getAccessToken } from '@/js/utils';
@@ -20,8 +21,6 @@ jest.mock('@/js/utils', () => ({
   getRefreshToken: jest.fn(),
 }));
 
-const refetch = jest.fn();
-
 const renderNav = () =>
   render(
     <MemoryRouter initialEntries={['/']}>
@@ -37,7 +36,6 @@ describe('TopNav', () => {
       user: { id: 1, email: 'test@test.com', display_name: 'Test User' },
       isAuthenticated: true,
       isLoading: false,
-      refetch,
     });
   });
 
@@ -48,7 +46,6 @@ describe('TopNav', () => {
     expect(screen.getByRole('link', { name: 'My Events' })).toHaveAttribute('href', '/events');
     expect(screen.getByRole('link', { name: 'Create Event' })).toHaveAttribute('href', '/events/new');
     expect(screen.queryByRole('link', { name: 'Login' })).not.toBeInTheDocument();
-    expect(refetch).not.toHaveBeenCalled();
   });
 
   test('keeps Settings and Logout inside the avatar menu', () => {
@@ -68,20 +65,34 @@ describe('TopNav', () => {
     expect(avatar).toHaveFocus();
   });
 
-  test('loads the user when a token exists but the user is unknown', () => {
-    (useAuth as jest.Mock).mockReturnValue({ user: null, isAuthenticated: false, isLoading: false, refetch });
+  test('limits the menu for a guest without an account and warns before leaving', () => {
+    (useAuth as jest.Mock).mockReturnValue({
+      user: { id: 2, email: null, display_name: 'Taras', is_anonymous_guest: true },
+      isAuthenticated: true,
+      isLoading: false,
+    });
     renderNav();
+    expect(screen.queryByRole('link', { name: 'Create Event' })).not.toBeInTheDocument();
 
-    expect(refetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Account menu, Taras' }));
+    expect(screen.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Logout' }));
+    expect(screen.getByText('Leave guest session?')).toBeInTheDocument();
+    expect(authLogout).not.toHaveBeenCalled();
+  });
+
+  test('hides Login while a stored session is loading', () => {
+    (useAuth as jest.Mock).mockReturnValue({ user: null, isAuthenticated: false, isLoading: true });
+    renderNav();
     expect(screen.queryByRole('link', { name: 'Login' })).not.toBeInTheDocument();
   });
 
   test('shows Login without a token', () => {
     (getAccessToken as jest.Mock).mockReturnValue(null);
-    (useAuth as jest.Mock).mockReturnValue({ user: null, isAuthenticated: false, isLoading: false, refetch });
+    (useAuth as jest.Mock).mockReturnValue({ user: null, isAuthenticated: false, isLoading: false });
     renderNav();
 
     expect(screen.getByRole('link', { name: 'Login' })).toHaveAttribute('href', '/login');
-    expect(refetch).not.toHaveBeenCalled();
   });
 });

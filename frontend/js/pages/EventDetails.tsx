@@ -1,6 +1,6 @@
 import { MoreHorizontal } from 'lucide-react';
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
-import { useLocation, useNavigate, useNavigationType, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router';
 
 import {
   AlbumListItem,
@@ -21,12 +21,16 @@ import EditEventModal from '@/js/components/EditEventModal';
 import EventAlbums from '@/js/components/EventAlbums';
 import EventHeader from '@/js/components/EventHeader';
 import EventMedia from '@/js/components/EventMedia';
+import ExportZipStatus from '@/js/components/ExportZipStatus';
+import GuestLinksCard from '@/js/components/GuestLinksCard';
 import InviteGuestModal from '@/js/components/InviteGuestModal';
-import { menuItem, primaryButton, sectionTitle } from '@/js/components/neutralStyles';
+import { menuItem, primaryButton, secondaryButton, sectionTitle } from '@/js/components/neutralStyles';
 import ParticipantList from '@/js/components/ParticipantList';
 import { Alert, ConfirmDialog, PageLayout } from '@/js/components/ui';
 import { useAuth } from '@/js/context/AuthContext';
 import { useEventCover } from '@/js/hooks/useEventCover';
+import { resolveEventRole } from '@/js/hooks/useEventRole';
+import { useMediaExport } from '@/js/hooks/useMediaExport';
 import { extractBackendErrorMessage } from '@/js/utils';
 
 type EventDetailsResponseShape = EventDetailResponse | { data?: EventDetailResponse; event?: EventDetailResponse };
@@ -63,6 +67,7 @@ const EventDetails = () => {
   const [isDeleting, setIsDeleting] = useState(false);
   const [isUpdatingRsvp, setIsUpdatingRsvp] = useState(false);
   const [participantRefreshKey, setParticipantRefreshKey] = useState(0);
+  const mediaExport = useMediaExport(eventUuid);
 
   const loadEventDetails = useCallback(async (): Promise<void> => {
     setErrorMessage(null);
@@ -88,13 +93,10 @@ const EventDetails = () => {
     loadEventDetails();
   }, [loadEventDetails]);
 
-  const isOwner = Boolean(user && eventDetails && eventDetails.owner_id === user.id);
-  const userRole = myRsvp?.role?.toLowerCase() ?? '';
-  const canModify = isOwner || userRole === 'moderator';
+  const { isOwner, canManage: canModify } = resolveEventRole(user?.id, eventDetails?.owner_id, myRsvp?.role);
   const isMember = isOwner || Boolean(myRsvp);
   const isStranger = Boolean(user && eventDetails) && !isLoading && !isMember;
 
-  // Participants only: for public events the API would also return photos from private albums.
   const loadFiles = useCallback(async (): Promise<void> => {
     setHasFilesError(false);
     try {
@@ -137,8 +139,7 @@ const EventDetails = () => {
     }
   };
 
-  const refreshParticipants = async (): Promise<void> => {
-    setParticipantRefreshKey((key) => key + 1);
+  const refreshCounts = async (): Promise<void> => {
     try {
       const response = await getEventDetails(eventUuid);
       setEventDetails(unwrapEvent(response.data as EventDetailsResponseShape));
@@ -146,6 +147,17 @@ const EventDetails = () => {
       // The change itself is saved; the counts catch up on the next visit.
     }
   };
+
+  const refreshParticipants = async (): Promise<void> => {
+    setParticipantRefreshKey((key) => key + 1);
+    await refreshCounts();
+  };
+
+  const slideshowLink = (
+    <Link className={secondaryButton} to={`/events/${eventUuid}/slideshow`}>
+      Slideshow
+    </Link>
+  );
 
   const handleRsvpUpdate = async (status: string, label: string): Promise<void> => {
     setIsUpdatingRsvp(true);
@@ -276,19 +288,44 @@ const EventDetails = () => {
 
         {!isLoading && eventDetails && (
           <>
-            {isMember && <EventMedia files={files} hasError={hasFilesError} onRetry={loadFiles} />}
+            {isMember && (
+              <EventMedia
+                actions={
+                  <>
+                    {slideshowLink}
+                    {files && files.length > 0 && (
+                      <button
+                        className={secondaryButton}
+                        disabled={mediaExport.phase === 'working'}
+                        type="button"
+                        onClick={mediaExport.start}
+                      >
+                        {mediaExport.phase === 'working' ? 'Preparing ZIP...' : 'Download ZIP'}
+                      </button>
+                    )}
+                  </>
+                }
+                files={files}
+                hasError={hasFilesError}
+                status={<ExportZipStatus mediaExport={mediaExport} />}
+                onRetry={loadFiles}
+              />
+            )}
             {isStranger && (
-              <p className="mt-12 text-ink-muted">
-                {albums.length > 0
-                  ? 'You can see the public albums of this event.'
-                  : 'Only participants can see photos and videos of this event.'}
-              </p>
+              <div className="mt-12 flex flex-wrap items-center justify-between gap-4">
+                <p className="text-ink-muted">
+                  {albums.length > 0
+                    ? 'You can see the public albums of this event.'
+                    : 'Only participants can see photos and videos of this event.'}
+                </p>
+                {albums.length > 0 && slideshowLink}
+              </div>
             )}
 
             {(isMember || albums.length > 0) && (
               <EventAlbums
                 albums={albums}
-                canModify={canModify}
+                canCreate={isOwner}
                 eventUuid={eventUuid}
                 files={isStranger || hasFilesError ? undefined : files}
                 onCreate={() => setShowCreateAlbumModal(true)}
@@ -306,7 +343,16 @@ const EventDetails = () => {
               </section>
             )}
 
-            <ParticipantList key={participantRefreshKey} canViewList={isMember} event={eventDetails} />
+            <ParticipantList
+              key={participantRefreshKey}
+              canModify={canModify}
+              canViewList={isMember}
+              event={eventDetails}
+              isOwner={isOwner}
+              onRemoved={refreshCounts}
+            />
+
+            {canModify && <GuestLinksCard eventName={eventDetails.event_name} eventUuid={eventUuid} />}
           </>
         )}
       </PageLayout>

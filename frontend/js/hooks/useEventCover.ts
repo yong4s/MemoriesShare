@@ -45,7 +45,7 @@ const loadCover = async (
 interface UseEventCoverOptions {
   /** Fetch only once this is true, e.g. when the card is near the viewport. */
   ready: boolean;
-  /** Set when the user is not a participant: the API would also return private-album photos. */
+  /** Set for events the user has not joined. */
   skip: boolean;
   original?: boolean;
   /** Pass the event files when they are already loaded to avoid a second request. */

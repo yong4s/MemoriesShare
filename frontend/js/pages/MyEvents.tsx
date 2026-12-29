@@ -6,6 +6,7 @@ import EventCard from '@/js/components/EventCard';
 import FeaturedEventCard from '@/js/components/FeaturedEventCard';
 import { primaryButton, sectionTitle } from '@/js/components/neutralStyles';
 import { PageLayout } from '@/js/components/ui';
+import { useAuth } from '@/js/context/AuthContext';
 import { extractBackendErrorMessage } from '@/js/utils';
 import { groupEvents } from '@/js/utils/events';
 
@@ -71,6 +72,9 @@ const Message = ({ title, message, children }: { title: string; message: string;
 );
 
 const MyEvents = () => {
+  const { user } = useAuth();
+  // Anonymous guests only ever see events they joined, so there is nothing to filter.
+  const isGuest = Boolean(user?.is_anonymous_guest);
   const [eventsByTab, setEventsByTab] = useState<Record<FilterTab, EventListItem[]> | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
@@ -117,6 +121,10 @@ const MyEvents = () => {
     };
   }, [eventsByTab, activeTab, query]);
 
+  let emptyMessage = EMPTY_MESSAGES[activeTab].message;
+  if (query) emptyMessage = 'Try another name or place.';
+  else if (isGuest) emptyMessage = 'Scan an event QR code to join one.';
+
   const handleTabKeyDown = (event: React.KeyboardEvent): void => {
     const current = TABS.findIndex((tab) => tab.key === activeTab);
     const targets: Record<string, number> = {
@@ -136,6 +144,7 @@ const MyEvents = () => {
   return (
     <PageLayout className="events-page ui-neutral pt-2 text-base" maxWidth="xl">
       <h1 className="text-4xl leading-tight font-semibold text-ink">My Events</h1>
+      {isGuest && <p className="mt-2 text-ink-muted">Events you joined as a guest</p>}
 
       {errorMessage && (
         <div role="alert">
@@ -159,55 +168,62 @@ const MyEvents = () => {
 
       {!errorMessage && eventsByTab && (
         <>
-          <div className="mt-6 mb-8 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-            <div aria-label="Filter events" className="-mx-4 flex gap-4 overflow-x-auto sm:gap-6 px-4 md:mx-0 md:px-0" role="tablist">
-              {TABS.map((tab) => {
-                const isActive = tab.key === activeTab;
-                return (
-                  <button
-                    key={tab.key}
-                    ref={(node) => {
-                      tabRefs.current[tab.key] = node;
-                    }}
-                    aria-controls="events-panel"
-                    aria-selected={isActive}
-                    className={[
-                      'focus-ring -outline-offset-2 h-12 shrink-0 border-b-2 font-medium whitespace-nowrap transition-colors',
-                      isActive ? 'border-brand-600 text-ink' : 'border-transparent text-ink-muted hover:text-ink',
-                    ].join(' ')}
-                    id={`events-tab-${tab.key}`}
-                    role="tab"
-                    tabIndex={isActive ? 0 : -1}
-                    type="button"
-                    onClick={() => setActiveTab(tab.key)}
-                    onKeyDown={handleTabKeyDown}
-                  >
-                    {tab.label} <span className="font-normal">{eventsByTab[tab.key].length}</span>
-                  </button>
-                );
-              })}
-            </div>
+          {!isGuest && (
+            <div className="mt-6 mb-8 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+              <div aria-label="Filter events" className="-mx-4 flex gap-4 overflow-x-auto sm:gap-6 px-4 md:mx-0 md:px-0" role="tablist">
+                {TABS.map((tab) => {
+                  const isActive = tab.key === activeTab;
+                  return (
+                    <button
+                      key={tab.key}
+                      ref={(node) => {
+                        tabRefs.current[tab.key] = node;
+                      }}
+                      aria-controls="events-panel"
+                      aria-selected={isActive}
+                      className={[
+                        'focus-ring -outline-offset-2 h-12 shrink-0 border-b-2 font-medium whitespace-nowrap transition-colors',
+                        isActive ? 'border-brand-600 text-ink' : 'border-transparent text-ink-muted hover:text-ink',
+                      ].join(' ')}
+                      id={`events-tab-${tab.key}`}
+                      role="tab"
+                      tabIndex={isActive ? 0 : -1}
+                      type="button"
+                      onClick={() => setActiveTab(tab.key)}
+                      onKeyDown={handleTabKeyDown}
+                    >
+                      {tab.label} <span className="font-normal">{eventsByTab[tab.key].length}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-            <div className="relative md:w-72">
-              <Search
-                aria-hidden
-                className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-ink-muted"
-              />
-              <input
-                aria-label="Search events"
-                className="focus-ring h-12 w-full rounded-xl bg-surface-1 pr-4 pl-12 text-ink shadow-soft-sm placeholder:text-ink-muted"
-                placeholder="Search events"
-                type="search"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-              />
+              <div className="relative md:w-72">
+                <Search
+                  aria-hidden
+                  className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-ink-muted"
+                />
+                <input
+                  aria-label="Search events"
+                  className="focus-ring h-12 w-full rounded-xl bg-surface-1 pr-4 pl-12 text-ink shadow-soft-sm placeholder:text-ink-muted"
+                  placeholder="Search events"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                />
+              </div>
             </div>
-          </div>
+          )}
 
-          <div aria-labelledby={`events-tab-${activeTab}`} id="events-panel" role="tabpanel">
+          <div
+            aria-labelledby={isGuest ? undefined : `events-tab-${activeTab}`}
+            className={isGuest ? 'mt-8' : ''}
+            id="events-panel"
+            role={isGuest ? undefined : 'tabpanel'}
+          >
             {isEmpty && (
               <Message
-                message={query ? 'Try another name or place.' : EMPTY_MESSAGES[activeTab].message}
+                message={emptyMessage}
                 title={query ? 'No events found' : EMPTY_MESSAGES[activeTab].title}
               />
             )}

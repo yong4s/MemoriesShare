@@ -1,4 +1,5 @@
 import uuid
+from typing import ClassVar
 
 from django.db import models
 
@@ -24,7 +25,13 @@ class MediaFile(BaseModel):
         help_text='Size in bytes, populated from S3 ContentLength after upload confirmation.',
     )
     S3_bucket_name = models.CharField(max_length=255)
-    S3_object_key = models.CharField(max_length=500)
+    S3_object_key = models.CharField(max_length=500, unique=True)
+
+    class Meta:
+        # Keyset scans per album: slideshow feed and created_at-ordered listings.
+        indexes: ClassVar[list[models.Index]] = [
+            models.Index(fields=['album_id', 'created_at', 'mediafilePK'], name='mediafile_album_created_idx'),
+        ]
 
 
 class Download(BaseModel):

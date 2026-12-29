@@ -11,7 +11,11 @@ import {
   issueEventPublicInviteLink,
   listEventAlbums,
   listEventParticipants,
+  listGuestLinks,
   listMediaFiles,
+  removeEventParticipant,
+  requestMediaExport,
+  revokeGuestLink,
   updateMyRsvp,
 } from '@/js/api';
 import EventDetails from '@/js/pages/EventDetails';
@@ -26,7 +30,10 @@ jest.mock('@/js/api', () => ({
   getMediaFileDownloadUrl: jest.fn(),
   inviteGuest: jest.fn(),
   updateMyRsvp: jest.fn(),
-  authLogout: jest.fn(),
+  listGuestLinks: jest.fn(),
+  revokeGuestLink: jest.fn(),
+  removeEventParticipant: jest.fn(),
+  requestMediaExport: jest.fn(),
 }));
 
 jest.mock('@/js/context/AuthContext', () => ({
@@ -112,8 +119,9 @@ describe('EventDetails', () => {
     (listMediaFiles as jest.Mock).mockResolvedValue({ data: { files: [] } });
     (getMediaFileDownloadUrl as jest.Mock).mockResolvedValue({ data: { download_url: 'https://s3.test/original' } });
     (listEventParticipants as jest.Mock).mockResolvedValue({
-      data: { participants: [{ role: 'OWNER', rsvp_status: 'accepted', guest_name: '', user_name: 'Olena', created_at: '' }], count: 1 },
+      data: { participants: [{ id: 1, role: 'OWNER', rsvp_status: 'accepted', guest_name: '', user_name: 'Olena', created_at: '' }], count: 1 },
     });
+    (listGuestLinks as jest.Mock).mockResolvedValue({ data: { guest_links: [], count: 0 } });
     (toDataURL as jest.Mock).mockResolvedValue('data:image/png;base64,test-qr');
     (issueEventPublicInviteLink as jest.Mock).mockResolvedValue({
       data: { invite_url: 'https://frontend.example.com/join?token=signed-token-value' },
@@ -196,6 +204,53 @@ describe('EventDetails', () => {
     expect(screen.queryByRole('button', { name: 'Invite' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Event actions' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Create album' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Guest QR links' })).not.toBeInTheDocument();
+    expect(listGuestLinks).not.toHaveBeenCalled();
+  });
+
+  test('lets a moderator remove guests but not the owner or moderators', async () => {
+    (getEventDetails as jest.Mock).mockResolvedValue({ data: { ...event, owner_id: 7 } });
+    (getMyRsvp as jest.Mock).mockResolvedValue({ data: { id: 2, role: 'MODERATOR', rsvp_status: 'accepted' } });
+    (removeEventParticipant as jest.Mock).mockResolvedValue({});
+    const person = (id: number, role: string, user_name: string) => ({ id, role, user_name, guest_name: '', rsvp_status: 'accepted', created_at: '' });
+    (listEventParticipants as jest.Mock).mockResolvedValue({
+      data: { participants: [person(1, 'OWNER', 'Olena'), person(2, 'MODERATOR', 'Maria'), person(3, 'GUEST', 'Taras')], count: 3 },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Taras' }));
+    expect(screen.queryByRole('button', { name: 'Remove Olena' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove Maria' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(screen.queryByText('Taras')).not.toBeInTheDocument());
+    expect(removeEventParticipant).toHaveBeenCalledWith(EVENT_UUID, 3);
+    expect(getEventDetails).toHaveBeenCalledTimes(2);
+  });
+
+  test('links to the slideshow and requests a ZIP', async () => {
+    (listMediaFiles as jest.Mock).mockResolvedValue({ data: { files: [buildFile(1)] } });
+    (requestMediaExport as jest.Mock).mockResolvedValue({ data: { export_uuid: 'export-1', status: 'failed', error_code: 'empty' } });
+    renderPage();
+
+    expect(await screen.findByRole('link', { name: 'Slideshow' })).toHaveAttribute('href', `/events/${EVENT_UUID}/slideshow`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Download ZIP' }));
+    expect(await screen.findByText(/There were no files left to pack/)).toBeInTheDocument();
+    expect(requestMediaExport).toHaveBeenCalledWith({ event_uuid: EVENT_UUID, album_uuid: undefined });
+  });
+
+  test('revokes a guest link', async () => {
+    const link = { link_uuid: 'link-1', label: 'Table cards', expires_at: '2099-01-01T00:00:00Z', max_guests: 300, guests_joined: 4, revoked_at: null, status: 'active' };
+    (listGuestLinks as jest.Mock)
+      .mockResolvedValueOnce({ data: { guest_links: [link], count: 1 } })
+      .mockResolvedValue({ data: { guest_links: [{ ...link, status: 'revoked', revoked_at: '2026-12-30T12:00:00Z' }], count: 1 } });
+    (revokeGuestLink as jest.Mock).mockResolvedValue({});
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke Table cards' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(await screen.findByText(/Revoked Dec 30, 2026/)).toBeInTheDocument();
+    expect(revokeGuestLink).toHaveBeenCalledWith(EVENT_UUID, 'link-1');
   });
 
   test('lets a moderator edit but not delete', async () => {
@@ -206,6 +261,7 @@ describe('EventDetails', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Event actions' }));
     expect(screen.getByRole('button', { name: 'Edit event' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Delete event' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create album' })).not.toBeInTheDocument();
   });
 
   test('does not request photos or people for someone who has not joined', async () => {

@@ -1,6 +1,8 @@
 import logging
+from datetime import timedelta
 from typing import Any
 
+from django.conf import settings
 from django.contrib.auth import authenticate
 from django.db import transaction
 from django.utils import timezone
@@ -80,8 +82,9 @@ class AuthService:
     @transaction.atomic
     def register_user(self, email: str, password: str, first_name: str = '', last_name: str = '') -> dict[str, Any]:
         """Register new user and return tokens"""
+        email = email.strip().lower()
         try:
-            if self.user_dal.get_by_email(email, registered_only=True):
+            if self.user_dal.email_exists(email):
                 msg = 'User with this email already exists'
                 raise UserValidationError(msg)
 
@@ -108,8 +111,9 @@ class AuthService:
             logger.exception(f'Registration error: {e}')
             raise UserCreationError(str(e))
 
-    def change_password(self, user: CustomUser, old_password: str, new_password: str) -> bool:
-        """Change user password"""
+    @transaction.atomic
+    def change_password(self, user: CustomUser, old_password: str, new_password: str) -> dict[str, str]:
+        """Change password, revoke existing refresh tokens, return a fresh pair."""
         try:
             if not user.is_registered:
                 msg = 'Only registered users can change passwords'
@@ -122,13 +126,36 @@ class AuthService:
             user.set_password(new_password)
             user.password_changed_at = timezone.now()
             user.save(update_fields=['password', 'password_changed_at'])
+            self.user_dal.blacklist_outstanding_tokens(user)
 
+            refresh = RefreshToken.for_user(user)
             logger.info(f'Password changed for user {user.email}')
-            return True
+            return {'access': str(refresh.access_token), 'refresh': str(refresh)}
 
         except Exception as e:
             logger.exception(f'Password change error for user {user.id}: {e}')
             raise UserValidationError(str(e))
+
+    @staticmethod
+    def issue_tokens_for_user(user: CustomUser) -> dict[str, str]:
+        refresh = RefreshToken.for_user(user)
+        return {'access': str(refresh.access_token), 'refresh': str(refresh)}
+
+    def is_refresh_token_stale(self, refresh: RefreshToken) -> bool:
+        """True if the user is gone/inactive, an anonymous guest past its session cap,
+        or the token predates the last password change."""
+        user = self.user_dal.get_by_id(refresh.get('user_id'))
+        if user is None or not user.is_active:
+            return True
+        if user.is_anonymous_guest:
+            max_days = int(getattr(settings, 'GUEST_SESSION_MAX_DAYS', 30))
+            if timezone.now() >= user.date_joined + timedelta(days=max_days):
+                return True
+        if user.password_changed_at is None:
+            return False
+        issued_at = refresh.get('iat')
+        # iat has 1s resolution; compare at the same resolution.
+        return issued_at is None or int(issued_at) < int(user.password_changed_at.timestamp())
 
     def get_login_methods(self, email: str) -> dict[str, Any]:
         """Return available sign-in methods for an email.

@@ -11,12 +11,19 @@ const RootLayout = () => (
     <AuthProvider>
       <ToastProvider>
         <div className="bg-mesh-animated min-h-screen">
-          <TopNav />
           <Outlet />
         </div>
       </ToastProvider>
     </AuthProvider>
   </ThemeProvider>
+);
+
+/** Pages with the main navigation; /guest and the slideshow render without it. */
+export const MainLayout = () => (
+  <>
+    <TopNav />
+    <Outlet />
+  </>
 );
 
 export default RootLayout;

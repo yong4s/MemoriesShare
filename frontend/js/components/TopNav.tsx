@@ -1,9 +1,10 @@
 import { Camera } from 'lucide-react';
-import React, { useEffect } from 'react';
-import { NavLink, useLocation } from 'react-router';
+import React, { useState } from 'react';
+import { NavLink } from 'react-router';
 
 import { authLogout } from '@/js/api';
 import AvatarMenu from '@/js/components/AvatarMenu';
+import ConfirmDialog from '@/js/components/ui/ConfirmDialog';
 import ThemeToggle from '@/js/components/ui/ThemeToggle';
 import { useAuth } from '@/js/context/AuthContext';
 import { clearAuthTokens, getAccessToken, getRefreshToken } from '@/js/utils';
@@ -15,14 +16,11 @@ const navLinkClass = ({ isActive }: { isActive: boolean }): string =>
   ].join(' ');
 
 const TopNav = () => {
-  const { user, isAuthenticated, isLoading, refetch } = useAuth();
-  const { pathname } = useLocation();
+  const { user, isAuthenticated } = useAuth();
+  const [showGuestLogoutDialog, setShowGuestLogoutDialog] = useState(false);
   const hasToken = Boolean(getAccessToken());
-
-  // Login only stores tokens, so load the user on the next navigation. Keyed by path only: a failed refetch must not loop.
-  useEffect(() => {
-    if (!isLoading && !isAuthenticated && getAccessToken()) refetch();
-  }, [pathname]);
+  // Anonymous guests cannot create events or edit an account, and cannot sign back in.
+  const isGuest = Boolean(user?.is_anonymous_guest);
 
   const onLogout = async () => {
     const refreshToken = getRefreshToken();
@@ -59,7 +57,7 @@ const TopNav = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          {isAuthenticated && (
+          {isAuthenticated && !isGuest && (
             <NavLink
               className="focus-ring inline-flex h-10 items-center rounded-xl bg-ink px-4 text-base font-medium whitespace-nowrap text-ink-inverse transition-opacity hover:opacity-85"
               to="/events/new"
@@ -68,7 +66,13 @@ const TopNav = () => {
             </NavLink>
           )}
           <ThemeToggle className="h-10! w-10!" />
-          {isAuthenticated && <AvatarMenu name={user?.display_name || user?.email || '?'} onLogout={onLogout} />}
+          {isAuthenticated && (
+            <AvatarMenu
+              isGuest={isGuest}
+              name={user?.display_name || user?.email || '?'}
+              onLogout={isGuest ? () => setShowGuestLogoutDialog(true) : onLogout}
+            />
+          )}
           {!isAuthenticated && !hasToken && (
             <NavLink className={(state) => `flex ${navLinkClass(state)}`} to="/login">
               Login
@@ -76,6 +80,15 @@ const TopNav = () => {
           )}
         </div>
       </nav>
+      {showGuestLogoutDialog && (
+        <ConfirmDialog
+          confirmLabel="Leave"
+          message="You joined without an account, so you cannot sign back in. To return you would scan the event QR code again and join as a new guest."
+          title="Leave guest session?"
+          onCancel={() => setShowGuestLogoutDialog(false)}
+          onConfirm={onLogout}
+        />
+      )}
     </header>
   );
 };

@@ -18,9 +18,15 @@ const refreshClient = axios.create({
 
 let refreshRequest: Promise<string | null> | null = null;
 
+// A 401 from these means bad credentials, not an expired session.
+const CREDENTIAL_ENDPOINTS = ['/accounts/auth/login', '/accounts/auth/passwordless/'];
+
 const redirectToLogin = () => {
-  const next = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  const target = next.startsWith('/login') ? '/login' : `/login?next=${encodeURIComponent(next)}`;
+  const { pathname, search, hash } = window.location;
+  // The guest join page handles a dead session itself (it asks for a name again).
+  if (pathname === '/guest') return;
+  // Already on the login page: keep its own ?next= instead of dropping it.
+  const target = pathname === '/login' ? `/login${search}` : `/login?next=${encodeURIComponent(`${pathname}${search}${hash}`)}`;
   window.location.replace(target);
 };
 
@@ -63,6 +69,10 @@ client.instance.interceptors.response.use(
     }
 
     const url = originalRequest.url ?? '';
+    if (CREDENTIAL_ENDPOINTS.some((endpoint) => url.includes(endpoint))) {
+      throw error;
+    }
+
     if (url.includes('/accounts/auth/refresh/')) {
       forceLogout();
       throw error;

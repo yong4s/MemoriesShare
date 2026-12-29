@@ -5,11 +5,15 @@ Simple, focused serializers that work with the "dumb" Event model
 and clean service layer architecture.
 """
 
+from datetime import timedelta
+
 from django.utils import timezone
 from rest_framework import serializers
 
 from apps.events.models.event import Event
+from apps.events.models.event_guest_link import EventGuestLink
 from apps.events.models.event_participant import EventParticipant
+from apps.events.validators import sanitize_display_text
 
 
 class EventCreateSerializer(serializers.ModelSerializer):
@@ -116,6 +120,8 @@ class EventDetailSerializer(serializers.ModelSerializer):
         return 'No Owner'
 
     def get_owner_email(self, obj):
+        if self.context.get('hide_owner_email'):
+            return ''
         owner = _resolve_owner_participant(obj)
         if owner and owner.user:
             return owner.user.email
@@ -245,6 +251,7 @@ class EventParticipantListSerializer(serializers.ModelSerializer):
     class Meta:
         model = EventParticipant
         fields = [
+            'id',
             'role',
             'rsvp_status',
             'guest_name',
@@ -319,6 +326,126 @@ class EventPublicInviteJoinResponseSerializer(serializers.Serializer):
     participant_id = serializers.IntegerField()
     participant_name = serializers.CharField()
     already_joined = serializers.BooleanField()
+
+
+GUEST_DISPLAY_NAME_MAX_LENGTH = 50
+GUEST_LINK_MIN_TTL = timedelta(hours=1)
+
+
+class GuestLinkCreateSerializer(serializers.Serializer):
+    """Owner/moderator input for a persistent guest (QR) link."""
+
+    label = serializers.CharField(required=False, allow_blank=True, default='', max_length=200)
+    expires_at = serializers.DateTimeField(required=False)
+    max_guests = serializers.IntegerField(
+        required=False,
+        default=EventGuestLink.DEFAULT_MAX_GUESTS,
+        min_value=1,
+        max_value=EventGuestLink.MAX_GUESTS_LIMIT,
+    )
+
+    def validate_label(self, value: str) -> str:
+        cleaned = sanitize_display_text(value)
+        if len(cleaned) > EventGuestLink.LABEL_MAX_LENGTH:
+            msg = f'Label must be at most {EventGuestLink.LABEL_MAX_LENGTH} characters'
+            raise serializers.ValidationError(msg)
+        return cleaned
+
+    def validate_expires_at(self, value):
+        now = timezone.now()
+        if value < now + GUEST_LINK_MIN_TTL:
+            msg = 'Expiry must be at least 1 hour in the future'
+            raise serializers.ValidationError(msg)
+        if value > now + timedelta(days=EventGuestLink.MAX_TTL_DAYS):
+            msg = f'Expiry must be within {EventGuestLink.MAX_TTL_DAYS} days'
+            raise serializers.ValidationError(msg)
+        return value
+
+
+class GuestLinkSerializer(serializers.ModelSerializer):
+    """Guest link as shown to owners/moderators. Never includes the token."""
+
+    status = serializers.CharField(read_only=True)
+    is_active = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = EventGuestLink
+        fields = [
+            'link_uuid',
+            'label',
+            'expires_at',
+            'max_guests',
+            'guests_joined',
+            'revoked_at',
+            'status',
+            'is_active',
+            'created_at',
+        ]
+        read_only_fields = fields
+
+
+class GuestLinkCreatedSerializer(GuestLinkSerializer):
+    """Creation response: the raw token and join URL are shown only here, once."""
+
+    token = serializers.CharField(read_only=True)
+    join_url = serializers.CharField(read_only=True)
+
+    class Meta(GuestLinkSerializer.Meta):
+        fields = [*GuestLinkSerializer.Meta.fields, 'token', 'join_url']
+        read_only_fields = fields
+
+
+class GuestLinkListResponseSerializer(serializers.Serializer):
+    guest_links = GuestLinkSerializer(many=True)
+    count = serializers.IntegerField()
+
+
+class GuestLinkTokenSerializer(serializers.Serializer):
+    token = serializers.CharField(min_length=16, max_length=128, trim_whitespace=True)
+
+
+class GuestLinkJoinSerializer(GuestLinkTokenSerializer):
+    display_name = serializers.CharField(max_length=200)
+
+    def validate_display_name(self, value: str) -> str:
+        cleaned = sanitize_display_text(value)
+        if not cleaned:
+            msg = 'Display name is required'
+            raise serializers.ValidationError(msg)
+        if len(cleaned) > GUEST_DISPLAY_NAME_MAX_LENGTH:
+            msg = f'Display name must be at most {GUEST_DISPLAY_NAME_MAX_LENGTH} characters'
+            raise serializers.ValidationError(msg)
+        return cleaned
+
+
+class GuestLinkPreviewSerializer(serializers.ModelSerializer):
+    """Public, non-private event preview."""
+
+    class Meta:
+        model = Event
+        fields = ['event_name', 'date', 'time', 'all_day']
+        read_only_fields = fields
+
+
+class GuestJoinUserSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    display_name = serializers.CharField()
+    is_guest = serializers.BooleanField()
+    is_registered = serializers.BooleanField()
+    is_anonymous_guest = serializers.BooleanField()
+
+
+class GuestJoinEventSerializer(serializers.Serializer):
+    event_uuid = serializers.UUIDField()
+    event_name = serializers.CharField()
+
+
+class GuestLinkJoinResponseSerializer(serializers.Serializer):
+    access = serializers.CharField()
+    refresh = serializers.CharField()
+    user = GuestJoinUserSerializer()
+    event = GuestJoinEventSerializer()
+    participant_id = serializers.IntegerField()
 
 
 class EventListQuerySerializer(serializers.Serializer):

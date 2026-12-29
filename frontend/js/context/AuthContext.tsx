@@ -7,14 +7,14 @@ interface AuthContextValue {
   user: AuthenticatedUser | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  refetch: () => void;
+  refetch: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue>({
   user: null,
   isAuthenticated: false,
   isLoading: true,
-  refetch: () => {},
+  refetch: async () => {},
 });
 
 export const useAuth = (): AuthContextValue => useContext(AuthContext);

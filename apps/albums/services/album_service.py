@@ -11,6 +11,9 @@ from apps.albums.exceptions import AlbumPermissionError
 from apps.albums.models import Album
 from apps.albums.tasks import cleanup_album_s3_prefix_task
 from apps.events.services.permission_service import EventPermissionService
+from apps.mediafiles.dal.media_file_dal import MediaFileDAL
+from apps.mediafiles.tasks import schedule_s3_keys_cleanup
+from apps.mediafiles.utils.thumbnail import object_keys_with_thumbnails
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +30,7 @@ class AlbumService:
         self.dal = dal
         self.permission_service = permission_service
         self.cache_service = cache_service or default_album_cache
+        self.media_file_dal = MediaFileDAL()
 
     @transaction.atomic
     def create_album(self, event, user_id, name, description='', is_public=False):
@@ -116,6 +120,8 @@ class AlbumService:
         s3_prefix = album.album_s3_prefix
         album_uuid_str = str(album.album_uuid)
         event_uuid_str = str(album.event.event_uuid)
+        # Legacy keys live under each uploader's prefix, so delete by stored key too.
+        media_keys = object_keys_with_thumbnails(self.media_file_dal.get_object_keys_for_album(album))
 
         self.dal.delete(album)
         logger.info(f'Album {album_uuid} deleted by user {user_id}; S3 cleanup scheduled')
@@ -123,6 +129,7 @@ class AlbumService:
         transaction.on_commit(
             lambda: cleanup_album_s3_prefix_task.delay(s3_prefix, album_uuid_str),
         )
+        schedule_s3_keys_cleanup(media_keys)
         self._schedule_album_invalidation(
             album_uuid=album_uuid_str,
             event_uuid=event_uuid_str,

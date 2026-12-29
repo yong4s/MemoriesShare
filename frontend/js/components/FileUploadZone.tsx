@@ -17,7 +17,7 @@ interface UploadItem {
   id: string;
   file: File;
   progress: number;
-  status: 'pending' | 'uploading' | 'confirming' | 'done' | 'error';
+  status: 'pending' | 'uploading' | 'confirming' | 'done' | 'error' | 'rejected';
   error?: string;
 }
 
@@ -26,13 +26,37 @@ const ACCEPTED_TYPES = [
   'image/jpg',
   'image/png',
   'image/gif',
+  'image/webp',
   'application/pdf',
   'audio/mpeg',
   'video/mp4',
   'video/quicktime',
 ];
 
-const ACCEPT_STRING = '.jpg,.jpeg,.png,.gif,.pdf,.mp3,.mp4,.mov';
+const ACCEPT_STRING = '.jpg,.jpeg,.png,.gif,.webp,.pdf,.mp3,.mp4,.mov';
+const ACCEPTED_LABEL = 'JPG, PNG, GIF, WEBP, PDF, MP3, MP4, MOV';
+
+// Mirrors the S3 upload policy limit on the backend.
+const MAX_FILE_SIZE_MB = 100;
+const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
+const MAX_CONCURRENT_UPLOADS = 3;
+
+const getRejectionReason = (file: File): string | undefined => {
+  if (!ACCEPTED_TYPES.includes(file.type)) return `Unsupported file type. Allowed: ${ACCEPTED_LABEL}.`;
+  if (file.size > MAX_FILE_SIZE_BYTES) return `File is larger than ${MAX_FILE_SIZE_MB} MB.`;
+  return undefined;
+};
+
+const STATUS_LABELS: Record<Exclude<UploadItem['status'], 'uploading'>, string> = {
+  pending: 'Pending',
+  confirming: 'Confirming...',
+  done: 'Done',
+  error: 'Failed',
+  rejected: 'Not uploaded',
+};
+
+const isFailed = (item: UploadItem): boolean => item.status === 'error' || item.status === 'rejected';
+const isFinished = (item: UploadItem): boolean => item.status === 'done' || isFailed(item);
 
 let uploadIdCounter = 0;
 
@@ -40,6 +64,8 @@ const FileUploadZone = ({ eventUuid, albumUuid, userId, onUploadComplete }: File
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const queueRef = useRef<UploadItem[]>([]);
+  const activeCountRef = useRef(0);
 
   const updateUpload = useCallback((id: string, patch: Partial<UploadItem>) => {
     setUploads((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
@@ -95,21 +121,39 @@ const FileUploadZone = ({ eventUuid, albumUuid, userId, onUploadComplete }: File
     [eventUuid, albumUuid, userId, updateUpload, onUploadComplete],
   );
 
+  const processQueue = useCallback(() => {
+    const startNext = () => {
+      while (activeCountRef.current < MAX_CONCURRENT_UPLOADS && queueRef.current.length > 0) {
+        const item = queueRef.current.shift()!;
+        activeCountRef.current += 1;
+        // uploadFile handles its own errors and never rejects.
+        uploadFile(item).finally(() => {
+          activeCountRef.current -= 1;
+          startNext();
+        });
+      }
+    };
+    startNext();
+  }, [uploadFile]);
+
   const handleFiles = useCallback(
     (files: FileList | File[]) => {
-      const newItems: UploadItem[] = Array.from(files)
-        .filter((file) => ACCEPTED_TYPES.includes(file.type))
-        .map((file) => ({
+      const newItems: UploadItem[] = Array.from(files).map((file) => {
+        const rejection = getRejectionReason(file);
+        return {
           id: `upload-${++uploadIdCounter}`,
           file,
           progress: 0,
-          status: 'pending' as const,
-        }));
+          status: rejection ? ('rejected' as const) : ('pending' as const),
+          error: rejection,
+        };
+      });
 
       setUploads((prev) => [...prev, ...newItems]);
-      newItems.forEach((item) => uploadFile(item));
+      queueRef.current.push(...newItems.filter((item) => item.status === 'pending'));
+      processQueue();
     },
-    [uploadFile],
+    [processQueue],
   );
 
   const handleDrop = useCallback(
@@ -132,14 +176,14 @@ const FileUploadZone = ({ eventUuid, albumUuid, userId, onUploadComplete }: File
   );
 
   const clearCompleted = () => {
-    setUploads((prev) => prev.filter((item) => item.status !== 'done' && item.status !== 'error'));
+    setUploads((prev) => prev.filter((item) => !isFinished(item)));
   };
 
-  const hasFinished = uploads.some((item) => item.status === 'done' || item.status === 'error');
+  const hasFinished = uploads.some(isFinished);
 
   const statusIcon = (item: UploadItem) => {
     if (item.status === 'done') return <CheckCircle className="h-4 w-4 text-emerald-500" />;
-    if (item.status === 'error') return <AlertCircle className="h-4 w-4 text-red-500" />;
+    if (isFailed(item)) return <AlertCircle className="h-4 w-4 text-red-500" />;
     if (item.status === 'uploading' || item.status === 'confirming') return <Loader2 className="h-4 w-4 animate-spin text-brand-500" />;
     return null;
   };
@@ -160,7 +204,7 @@ const FileUploadZone = ({ eventUuid, albumUuid, userId, onUploadComplete }: File
         <Button size="sm" variant="secondary" onClick={() => inputRef.current?.click()}>
           Browse Files
         </Button>
-        <p className="mt-2 text-xs text-ink-faint">JPG, PNG, GIF, PDF, MP3, MP4, MOV</p>
+        <p className="mt-2 text-xs text-ink-faint">{ACCEPTED_LABEL} · up to {MAX_FILE_SIZE_MB} MB each</p>
         <input ref={inputRef} className="hidden" type="file" multiple accept={ACCEPT_STRING} onChange={handleInputChange} />
       </div>
 
@@ -172,8 +216,8 @@ const FileUploadZone = ({ eventUuid, albumUuid, userId, onUploadComplete }: File
                 <span className="truncate text-ink">{item.file.name}</span>
                 <span className="ml-2 flex shrink-0 items-center gap-1.5 text-xs font-medium">
                   {statusIcon(item)}
-                  <span className={item.status === 'done' ? 'text-emerald-600' : item.status === 'error' ? 'text-red-600' : 'text-ink-muted'}>
-                    {item.status === 'uploading' ? `${item.progress}%` : item.status === 'confirming' ? 'Confirming...' : item.status === 'done' ? 'Done' : item.status === 'error' ? 'Failed' : 'Pending'}
+                  <span className={item.status === 'done' ? 'text-emerald-600' : isFailed(item) ? 'text-red-600' : 'text-ink-muted'}>
+                    {item.status === 'uploading' ? `${item.progress}%` : STATUS_LABELS[item.status]}
                   </span>
                 </span>
               </div>
@@ -182,7 +226,7 @@ const FileUploadZone = ({ eventUuid, albumUuid, userId, onUploadComplete }: File
                   <div className="h-1.5 rounded-full bg-brand-600 transition-all duration-300" style={{ width: `${item.progress}%` }} />
                 </div>
               )}
-              {item.status === 'error' && item.error && (
+              {isFailed(item) && item.error && (
                 <p className="mt-1 text-xs text-red-500">{item.error}</p>
               )}
             </div>

@@ -68,17 +68,17 @@ interface EventAlbumsProps {
   albums: AlbumListItem[];
   eventUuid: string;
   files: MediaFileItem[] | null | undefined;
-  canModify: boolean;
+  canCreate: boolean;
   onCreate: () => void;
 }
 
-const EventAlbums = ({ albums, eventUuid, files, canModify, onCreate }: EventAlbumsProps) => (
+const EventAlbums = ({ albums, eventUuid, files, canCreate, onCreate }: EventAlbumsProps) => (
   <section aria-labelledby="event-albums-title" className="mt-12">
     <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
       <h2 className={sectionTitle} id="event-albums-title">
         Albums {albums.length > 0 && <span className="font-normal text-ink-muted">{albums.length}</span>}
       </h2>
-      {canModify && (
+      {canCreate && (
         <button className={secondaryButton} type="button" onClick={onCreate}>
           Create album
         </button>
@@ -87,7 +87,7 @@ const EventAlbums = ({ albums, eventUuid, files, canModify, onCreate }: EventAlb
 
     {albums.length === 0 ? (
       <p className="text-ink-muted">
-        {canModify ? 'Create an album to add photos and videos.' : 'No albums yet.'}
+        {canCreate ? 'Create an album to add photos and videos.' : 'No albums yet.'}
       </p>
     ) : (
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
