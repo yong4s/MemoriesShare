@@ -10,12 +10,14 @@ interface PhotoLightboxProps {
   currentIndex: number;
   onClose: () => void;
   onNavigate: (index: number) => void;
+  focusOnOpen?: boolean;
 }
 
-const PhotoLightbox = ({ files, currentIndex, onClose, onNavigate }: PhotoLightboxProps) => {
+const PhotoLightbox = ({ files, currentIndex, onClose, onNavigate, focusOnOpen = false }: PhotoLightboxProps) => {
   const [fullUrl, setFullUrl] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const file = files[currentIndex];
+  const isVideo = file?.file_type.startsWith('video/');
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex < files.length - 1;
 
@@ -41,6 +43,8 @@ const PhotoLightbox = ({ files, currentIndex, onClose, onNavigate }: PhotoLightb
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
+      // Arrow keys seek inside a focused video player.
+      if (e.target instanceof HTMLVideoElement) return;
       if (e.key === 'ArrowLeft' && hasPrev) onNavigate(currentIndex - 1);
       if (e.key === 'ArrowRight' && hasNext) onNavigate(currentIndex + 1);
     };
@@ -66,7 +70,10 @@ const PhotoLightbox = ({ files, currentIndex, onClose, onNavigate }: PhotoLightb
 
   return (
     <div
+      aria-label={file.file_name}
+      aria-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/90"
+      role="dialog"
       onClick={onClose}
     >
       {/* Top bar */}
@@ -88,6 +95,7 @@ const PhotoLightbox = ({ files, currentIndex, onClose, onNavigate }: PhotoLightb
           <button
             type="button"
             aria-label="Close"
+            autoFocus={focusOnOpen}
             className="rounded-lg p-2 text-white/80 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
             onClick={onClose}
             title="Close"
@@ -132,6 +140,8 @@ const PhotoLightbox = ({ files, currentIndex, onClose, onNavigate }: PhotoLightb
               />
             )}
           </div>
+        ) : fullUrl && isVideo ? (
+          <video autoPlay controls className="max-h-[85vh] max-w-[90vw] rounded-lg" src={fullUrl} />
         ) : fullUrl ? (
           <img
             src={fullUrl}
