@@ -1,74 +1,72 @@
-import { Calendar, Clock, MapPin, Users } from 'lucide-react';
-import React from 'react';
-import { Link } from 'react-router';
-
-import Badge from './ui/Badge';
+import React, { useRef } from 'react';
+import { Link, useViewTransitionState } from 'react-router';
 
 import type { EventListItem } from '@/js/api';
 
+import EventCover from '@/js/components/EventCover';
+import { useEventCover, useNearViewport } from '@/js/hooks/useEventCover';
 import { formatDate, formatTime } from '@/js/utils';
+import { formatParticipants } from '@/js/utils/events';
 
 interface EventCardProps {
   event: EventListItem;
   isOwner: boolean;
+  isMember: boolean;
 }
 
-const EventCard = ({ event, isOwner }: EventCardProps) => (
-  <Link
-    className="group relative block rounded-2xl px-5 py-4.5 transition-colors duration-200 hover:bg-surface-1"
-    to={`/events/${event.event_uuid}`}
-  >
-    {isOwner && (
-      <span
-        aria-hidden
-        className="absolute left-0 top-5 bottom-5 w-0.5 rounded-full bg-brand-500 opacity-0 transition-opacity duration-200 group-hover:opacity-100"
-      />
-    )}
+const EventCard = ({ event, isOwner, isMember }: EventCardProps) => {
+  const cardRef = useRef<HTMLElement>(null);
+  const isNear = useNearViewport(cardRef);
+  const { cover, onCoverError } = useEventCover(event.event_uuid, { ready: isNear, skip: !isMember });
 
-    <div className="flex items-start justify-between gap-3">
-      <h2 className="text-xl font-semibold leading-snug tracking-tight text-ink decoration-brand-400/40 decoration-2 underline-offset-4 group-hover:underline">
+  const eventPath = `/events/${event.event_uuid}`;
+  const isTransitioning = useViewTransitionState(eventPath);
+  const isSolid = cover === null;
+
+  const title = (
+    <h3 className={`text-xl leading-7 font-semibold wrap-anywhere ${isSolid ? 'line-clamp-3' : 'line-clamp-2'}`}>
+      <Link
+        className="focus-ring-overlay after:absolute after:inset-0 after:rounded-2xl"
+        title={event.event_name}
+        state={{ event, isOwner }}
+        to={eventPath}
+        viewTransition
+      >
         {event.event_name}
-      </h2>
-      <div className="flex shrink-0 gap-1.5 pt-1">
-        <Badge variant={isOwner ? 'owner' : 'guest'} />
-        <Badge variant={event.is_public ? 'public' : 'private'} />
+      </Link>
+    </h3>
+  );
+
+  return (
+    <article
+      ref={cardRef}
+      className="group relative flex min-w-0 flex-col rounded-2xl bg-surface-1 text-base text-ink-muted shadow-soft-sm transition-shadow duration-200 hover:shadow-soft-md"
+    >
+      <EventCover
+        className="aspect-3/2 shrink-0 rounded-t-2xl"
+        cover={cover}
+        eventUuid={event.event_uuid}
+        imageClassName="transition-transform duration-300 group-hover:scale-[1.02]"
+        isTransitionTarget={isTransitioning}
+        onError={onCoverError}
+      >
+        <div className="p-4">
+          <p className="mb-2">{formatDate(event.date)}</p>
+          {title}
+        </div>
+      </EventCover>
+
+      <div className="flex flex-1 flex-col p-4">
+        {!isSolid && <div className="mb-2 text-ink">{title}</div>}
+        <p>{isSolid ? formatTime(event.time) : `${formatDate(event.date)}, ${formatTime(event.time)}`}</p>
+        {event.location && <p className="truncate">{event.location}</p>}
+        <div className="mt-auto pt-4">
+          <p>{formatParticipants(event)}</p>
+          <p className="truncate">{isOwner ? 'Owner' : `by ${event.owner_name}`}</p>
+        </div>
       </div>
-    </div>
-
-    <div className="mt-3 h-px bg-border-subtle" />
-
-    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-ink-muted">
-      <span className="flex items-center gap-1.5">
-        <Calendar className="h-4 w-4 text-ink-faint" />
-        {formatDate(event.date)}
-      </span>
-      <span aria-hidden className="text-ink-faint/50">&middot;</span>
-      <span className="flex items-center gap-1.5">
-        <Clock className="h-4 w-4 text-ink-faint" />
-        {formatTime(event.time)}
-      </span>
-      {event.location && (
-        <>
-          <span aria-hidden className="text-ink-faint/50">&middot;</span>
-          <span className="flex items-center gap-1.5">
-            <MapPin className="h-4 w-4 text-ink-faint" />
-            {event.location}
-          </span>
-        </>
-      )}
-    </div>
-
-    <div className="mt-3 flex items-center justify-between text-xs text-ink-faint">
-      <span className="flex items-center gap-1.5">
-        <Users className="h-3.5 w-3.5" />
-        <span className="font-medium text-ink-muted">{event.total_participants}</span>
-        {event.total_participants !== 1 ? ' participants' : ' participant'}
-        <span aria-hidden className="text-ink-faint/50">&middot;</span>
-        <span className="font-medium text-ink-muted">{event.attending_count}</span> going
-      </span>
-      <span>by {event.owner_name}</span>
-    </div>
-  </Link>
-);
+    </article>
+  );
+};
 
 export default EventCard;

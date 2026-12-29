@@ -2,12 +2,14 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router';
 
-import { listEventAlbums } from '@/js/api';
+import { getEventDetails, getMyRsvp, listEventAlbums } from '@/js/api';
 import AlbumList from '@/js/pages/AlbumList';
 
 jest.mock('@/js/api', () => ({
   listEventAlbums: jest.fn(),
   createAlbum: jest.fn(),
+  getEventDetails: jest.fn(),
+  getMyRsvp: jest.fn(),
 }));
 
 jest.mock('@/js/context/AuthContext', () => ({
@@ -30,6 +32,11 @@ jest.mock('react-router', () => {
 const EVENT_UUID = 'test-event-uuid';
 
 describe('AlbumList', () => {
+  beforeEach(() => {
+    (getEventDetails as jest.Mock).mockResolvedValue({ data: { owner_id: 1 } });
+    (getMyRsvp as jest.Mock).mockRejectedValue({ response: { status: 404 } });
+  });
+
   afterEach(() => {
     jest.clearAllMocks();
   });
@@ -44,7 +51,7 @@ describe('AlbumList', () => {
           description: 'Beautiful wedding moments',
           is_public: true,
           created_at: '2026-03-01T10:00:00Z',
-          mediafiles_count: 5,
+          file_count: 5,
         },
         {
           album_uuid: 'album-2',
@@ -53,7 +60,7 @@ describe('AlbumList', () => {
           description: '',
           is_public: false,
           created_at: '2026-03-02T10:00:00Z',
-          mediafiles_count: 0,
+          file_count: 0,
         },
       ],
     });
@@ -66,8 +73,8 @@ describe('AlbumList', () => {
 
     expect(await screen.findByText('Wedding Photos')).toBeInTheDocument();
     expect(screen.getByText('Reception')).toBeInTheDocument();
-    expect(screen.getByText('5 files')).toBeInTheDocument();
-    expect(screen.getByText('0 files')).toBeInTheDocument();
+    expect(screen.getByText('5').parentElement).toHaveTextContent('5 files');
+    expect(screen.getByText('0').parentElement).toHaveTextContent('0 files');
   });
 
   test('shows empty state when no albums', async () => {
@@ -97,7 +104,7 @@ describe('AlbumList', () => {
       expect(screen.getByText('No albums yet')).toBeInTheDocument();
     });
 
-    const createButtons = screen.getAllByText('Create Album');
+    const createButtons = await screen.findAllByText('Create Album');
     fireEvent.click(createButtons[0]);
 
     expect(screen.getByText('Album name')).toBeInTheDocument();

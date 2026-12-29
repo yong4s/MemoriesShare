@@ -134,6 +134,15 @@ class EventParticipantAPIView(BaseEventAPIView):
         logger.info('Updated RSVP for participant %s in event %s', participant_id, event_uuid)
         return Response(response_serializer.data, status=status.HTTP_200_OK)
 
+    def delete(self, request, event_uuid, participant_id):
+        """Owner/moderator removes a participant (owner cannot be removed)."""
+        self.event_service.remove_participant_by_id(
+            event_uuid=event_uuid,
+            participant_id=participant_id,
+            requesting_user_id=request.user.id,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 @extend_schema(tags=['Event Participants'])
 class MyEventRSVPAPIView(BaseEventAPIView):

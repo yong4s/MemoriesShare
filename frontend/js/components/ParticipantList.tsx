@@ -1,121 +1,173 @@
-import { UserPlus } from 'lucide-react';
+import { UserMinus } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 
-import Badge from './ui/Badge';
-import Button from './ui/Button';
-import Card from './ui/Card';
-
-import { EventParticipantListItem, listEventParticipants } from '@/js/api';
+import { EventDetailResponse, EventParticipantListItem, listEventParticipants, removeEventParticipant } from '@/js/api';
+import { quietButton, sectionTitle } from '@/js/components/neutralStyles';
+import { ConfirmDialog } from '@/js/components/ui';
 import { extractBackendErrorMessage } from '@/js/utils';
 
-type BadgeVariant = 'owner' | 'moderator' | 'guest' | 'accepted' | 'declined' | 'pending' | 'maybe';
+const INITIAL_COUNT = 12;
+
+const ANSWERS: Record<string, string> = {
+  accepted: 'Going',
+  confirmed_plus_one: 'Going, +1',
+  maybe: 'Maybe',
+  tentative: 'Maybe',
+  declined: 'Not going',
+  declined_with_regret: 'Not going',
+  pending: 'No answer yet',
+};
+
+const formatAnswer = (status: string): string => {
+  const key = status.toLowerCase();
+  return ANSWERS[key] ?? key.replaceAll('_', ' ');
+};
+
+const ROLES: Record<string, string> = { owner: 'Owner', moderator: 'Moderator' };
+
+const getName = (participant: EventParticipantListItem): string =>
+  participant.user_name || participant.guest_name || 'Unknown';
+
+const summarize = (event: EventDetailResponse): string =>
+  [
+    `${event.attending_count} going${event.maybe_count > 0 ? `, including ${event.maybe_count} maybe` : ''}`,
+    event.not_attending_count > 0 && `${event.not_attending_count} not going`,
+    event.pending_count > 0 && `${event.pending_count} without an answer`,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
 interface ParticipantListProps {
-  eventUuid: string;
+  event: EventDetailResponse;
+  /** The API lists people only to participants. */
+  canViewList: boolean;
   canModify: boolean;
-  showEmails: boolean;
-  onInviteClick?: () => void;
+  isOwner: boolean;
+  onRemoved: () => void;
 }
 
-const roleBadgeVariant = (role: string): BadgeVariant => {
-  const lower = role.toLowerCase();
-  if (lower === 'owner') return 'owner';
-  if (lower === 'moderator') return 'moderator';
-  return 'guest';
-};
-
-const rsvpBadgeVariant = (status: string): BadgeVariant => {
-  const lower = status.toLowerCase();
-  if (lower === 'accepted' || lower === 'attending') return 'accepted';
-  if (lower === 'declined' || lower === 'not_attending') return 'declined';
-  if (lower === 'maybe') return 'maybe';
-  return 'pending';
-};
-
-const AVATAR_COLORS = [
-  'bg-brand-100 text-brand-700',
-  'bg-emerald-100 text-emerald-700',
-  'bg-amber-100 text-amber-700',
-  'bg-sky-100 text-sky-700',
-  'bg-teal-100 text-teal-700',
-  'bg-cyan-100 text-cyan-700',
-];
-
-const getAvatarColor = (index: number): string => AVATAR_COLORS[index % AVATAR_COLORS.length];
-
-const ParticipantList = ({ eventUuid, canModify, showEmails, onInviteClick }: ParticipantListProps) => {
+const ParticipantList = ({ event, canViewList, canModify, isOwner, onRemoved }: ParticipantListProps) => {
   const [participants, setParticipants] = useState<EventParticipantListItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+
+  const [participantToRemove, setParticipantToRemove] = useState<EventParticipantListItem | null>(null);
+  const [isRemoving, setIsRemoving] = useState(false);
+
+  const eventUuid = event.event_uuid;
+
+  // Mirrors the backend: the owner is never removable, moderators only by the owner.
+  const canRemove = (role: string): boolean =>
+    canModify && role.toLowerCase() !== 'owner' && (isOwner || role.toLowerCase() !== 'moderator');
+
+  const handleRemove = async (): Promise<void> => {
+    if (!participantToRemove) return;
+    setIsRemoving(true);
+    setErrorMessage(null);
+    try {
+      await removeEventParticipant(eventUuid, participantToRemove.id);
+      setParticipants((previous) => previous.filter(({ id }) => id !== participantToRemove.id));
+      onRemoved();
+    } catch (error) {
+      setErrorMessage(extractBackendErrorMessage(error, 'The participant was not removed. Try again.'));
+    } finally {
+      setIsRemoving(false);
+      setParticipantToRemove(null);
+    }
+  };
 
   useEffect(() => {
+    if (!canViewList) return;
+
     const loadParticipants = async () => {
       try {
         const response = await listEventParticipants(eventUuid);
         const data = response.data;
         setParticipants(data.participants ?? (data as unknown as EventParticipantListItem[]) ?? []);
       } catch (error) {
-        setErrorMessage(extractBackendErrorMessage(error, 'Failed to load participants.'));
-      } finally {
-        setIsLoading(false);
+        setErrorMessage(extractBackendErrorMessage(error, 'Participants did not load.'));
       }
     };
 
     loadParticipants();
-  }, [eventUuid]);
+  }, [eventUuid, canViewList]);
+
+  const visible = showAll ? participants : participants.slice(0, INITIAL_COUNT);
 
   return (
-    <Card>
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-lg font-semibold text-ink">
-          Participants
-          {!isLoading && participants.length > 0 && (
-            <span className="ml-2 text-sm font-normal text-ink-faint">({participants.length})</span>
-          )}
-        </h3>
-        {canModify && onInviteClick && (
-          <Button size="sm" onClick={onInviteClick} icon={<UserPlus className="h-4 w-4" />}>
-            Invite
-          </Button>
-        )}
-      </div>
+    <section aria-labelledby="event-participants-title" className="mt-12">
+      <h2 className={sectionTitle} id="event-participants-title">
+        Participants <span className="font-normal text-ink-muted">{event.total_participants}</span>
+      </h2>
+      <p className="mt-2 text-ink-muted">{summarize(event)}</p>
 
-      {isLoading && <p className="text-sm text-ink-muted">Loading participants...</p>}
-      {errorMessage && <p className="text-sm text-red-600">{errorMessage}</p>}
-
-      {!isLoading && !errorMessage && participants.length === 0 && (
-        <p className="text-sm text-ink-muted">No participants yet.</p>
+      {errorMessage && (
+        <p className="mt-4 text-ink" role="alert">
+          {errorMessage}
+        </p>
       )}
 
-      {!isLoading && !errorMessage && participants.length > 0 && (
-        <div className="divide-y divide-border-subtle">
-          {participants.map((participant, index) => {
-            const name = participant.user_name || participant.guest_name || 'Unknown';
-            const initial = name[0]?.toUpperCase() ?? '?';
+      {visible.length > 0 && (
+        <ul className="mt-6 grid grid-cols-1 gap-x-12 gap-y-4 md:grid-cols-2">
+          {visible.map((participant) => {
+            const name = getName(participant);
+            const role = ROLES[participant.role.toLowerCase()];
 
             return (
-              <div key={participant.id} className="flex items-center justify-between py-2.5 transition-colors hover:bg-surface-2 -mx-4 px-4 first:-mt-1 last:-mb-1">
-                <div className="flex items-center gap-3">
-                  <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${getAvatarColor(index)}`}>
-                    {initial}
-                  </div>
-                  <div>
-                    <p className="text-sm font-medium text-ink">{name}</p>
-                    {showEmails && participant.is_registered_user && (
-                      <p className="text-xs text-ink-faint">{participant.guest_name}</p>
-                    )}
-                  </div>
-                </div>
-                <div className="flex gap-1.5">
-                  <Badge variant={roleBadgeVariant(participant.role)}>{participant.role}</Badge>
-                  <Badge variant={rsvpBadgeVariant(participant.rsvp_status)}>{participant.rsvp_status}</Badge>
-                </div>
-              </div>
+              <li key={participant.id} className="flex items-center gap-4">
+                <span
+                  aria-hidden
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-surface-3 font-semibold text-ink"
+                >
+                  {name[0].toUpperCase()}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-ink" title={name}>
+                    {name}
+                  </span>
+                  {role && <span className="block text-ink-muted">{role}</span>}
+                </span>
+                <span className="shrink-0 text-ink-muted">{formatAnswer(participant.rsvp_status)}</span>
+                {canRemove(participant.role) && (
+                  <button
+                    aria-label={`Remove ${name}`}
+                    className="focus-ring -ml-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink"
+                    title="Remove from event"
+                    type="button"
+                    onClick={() => setParticipantToRemove(participant)}
+                  >
+                    <UserMinus aria-hidden className="h-5 w-5" />
+                  </button>
+                )}
+              </li>
             );
           })}
+        </ul>
+      )}
+
+      {participants.length > visible.length && (
+        <div className="mt-6 text-center">
+          <button className={quietButton} type="button" onClick={() => setShowAll(true)}>
+            Show all {participants.length}
+          </button>
         </div>
       )}
-    </Card>
+
+      {participantToRemove &&
+        createPortal(
+          <ConfirmDialog
+            confirmLabel="Remove"
+            isLoading={isRemoving}
+            message={`Remove ${getName(participantToRemove)} from the event? They lose access to it; photos they already uploaded stay.`}
+            title="Remove Participant"
+            variant="danger"
+            onCancel={() => setParticipantToRemove(null)}
+            onConfirm={handleRemove}
+          />,
+          document.body,
+        )}
+    </section>
   );
 };
 

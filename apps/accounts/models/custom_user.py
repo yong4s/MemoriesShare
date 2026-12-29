@@ -120,10 +120,6 @@ class CustomUser(AbstractUser, BaseModel):
         super().clean()
         errors = {}
 
-        # Soft-disable anonymous guests: legacy rows may exist, but new rows require email.
-        if self._state.adding and not self.email:
-            errors['email'] = _('Email is required for new users')
-
         # All users with email must have unique email
         if self.email:
             existing_user = CustomUser.objects.filter(email=self.email).exclude(pk=self.pk).first()
@@ -144,7 +140,7 @@ class CustomUser(AbstractUser, BaseModel):
             # is_registered=False: Passwordless users OR guests
             if self.email and self.has_usable_password():
                 errors['password'] = _('Passwordless users cannot have passwords')
-            # Legacy safety: old anonymous rows may still exist and require a name.
+            # Anonymous guests (created via event guest links) require a display name.
             if not self.email and not self.guest_name:
                 errors['guest_name'] = _('Guest users must have a display name')
 
@@ -214,7 +210,7 @@ class CustomUser(AbstractUser, BaseModel):
             raise ValidationError(msg)
 
         # Check email availability
-        if CustomUser.objects.filter(email=email, is_registered=True).exists():
+        if CustomUser.objects.filter(email__iexact=email, is_registered=True).exists():
             msg = 'Email already in use by registered user'
             raise ValidationError(msg)
 

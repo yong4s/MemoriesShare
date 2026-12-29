@@ -124,6 +124,39 @@ class InviteLimitReachedError(BusinessRuleViolation):
         super().__init__('Invite usage limit reached', error_code='invite_limit_reached', **kwargs)
 
 
+class GuestLinkNotFoundError(ResourceNotFoundError):
+    """Unknown guest link token or link id."""
+
+    def __init__(self, **kwargs):
+        super().__init__('Guest link not found', error_code='guest_link_not_found', **kwargs)
+
+
+class GuestLinkRevokedError(BusinessRuleViolation):
+    def __init__(self, **kwargs):
+        super().__init__('Guest link has been revoked', error_code='guest_link_revoked', **kwargs)
+
+
+class GuestLinkExpiredError(BusinessRuleViolation):
+    def __init__(self, **kwargs):
+        super().__init__('Guest link has expired', error_code='guest_link_expired', **kwargs)
+
+
+class GuestLinkFullError(BusinessRuleViolation):
+    def __init__(self, **kwargs):
+        super().__init__('Guest link has reached its guest limit', error_code='guest_link_full', **kwargs)
+
+
+class AnonymousGuestRestrictedError(PermissionError):
+    """Anonymous (email-less) guest attempted an action reserved for real accounts."""
+
+    def __init__(self, action: str = 'this action', **kwargs):
+        super().__init__(
+            f'Guest accounts cannot perform {action}',
+            error_code='guest_account_restricted',
+            **kwargs,
+        )
+
+
 class InviteEmailConflictError(BusinessRuleViolation):
     """Raised when guest with the same email already joined the event."""
 

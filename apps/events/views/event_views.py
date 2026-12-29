@@ -62,7 +62,7 @@ class EventAPIView(BaseEventAPIView):
 
     def get(self, request, event_uuid):
         event = self.event_service.get_event_detail(event_uuid=event_uuid, user_id=request.user.id)
-        serializer = EventDetailSerializer(event)
+        serializer = EventDetailSerializer(event, context={'hide_owner_email': request.user.is_anonymous_guest})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     def put(self, request, event_uuid):

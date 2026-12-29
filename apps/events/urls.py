@@ -2,11 +2,15 @@ from django.urls import path
 
 from apps.events.views import EventAnalyticsAPIView
 from apps.events.views import EventAPIView
+from apps.events.views import EventGuestLinkDetailAPIView
+from apps.events.views import EventGuestLinkListAPIView
 from apps.events.views import EventListAPIView
 from apps.events.views import EventParticipantAPIView
 from apps.events.views import EventParticipantListAPIView
 from apps.events.views import EventPublicInviteJoinAPIView
 from apps.events.views import EventPublicInviteLinkAPIView
+from apps.events.views import GuestLinkJoinAPIView
+from apps.events.views import GuestLinkPreviewAPIView
 from apps.events.views import MyEventRSVPAPIView
 from apps.events.views import UserEventAnalyticsAPIView
 
@@ -37,6 +41,15 @@ urlpatterns = [
         EventPublicInviteJoinAPIView.as_view(),
         name='event-public-invite-join',
     ),
+    # Persistent guest (QR) links
+    path('<uuid:event_uuid>/guest-links/', EventGuestLinkListAPIView.as_view(), name='event-guest-links'),
+    path(
+        '<uuid:event_uuid>/guest-links/<uuid:link_uuid>/',
+        EventGuestLinkDetailAPIView.as_view(),
+        name='event-guest-link-detail',
+    ),
+    path('guest-links/preview/', GuestLinkPreviewAPIView.as_view(), name='guest-link-preview'),
+    path('guest-links/join/', GuestLinkJoinAPIView.as_view(), name='guest-link-join'),
     # User's Own RSVP
     path('<uuid:event_uuid>/rsvp/', MyEventRSVPAPIView.as_view(), name='my-event-rsvp'),  # GET, PATCH
     # Analytics

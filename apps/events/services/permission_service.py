@@ -1,6 +1,7 @@
 import logging
 from typing import Any
 
+from apps.accounts.dal.user_dal import UserDAL
 from apps.events.exceptions import EventPermissionError
 from apps.events.models.event_participant import EventParticipant
 from apps.shared.interfaces.permission_interface import IPermissionValidator
@@ -11,8 +12,8 @@ logger = logging.getLogger(__name__)
 class EventPermissionService(IPermissionValidator):
     """Service for event permission checking and validation"""
 
-    def __init__(self) -> None:
-        pass
+    def __init__(self, user_dal: UserDAL | None = None) -> None:
+        self.user_dal = user_dal or UserDAL()
 
     def validate_event_access(self, event: Any, user_id: int, required_permission: str = 'access') -> bool:
         """Validate event access"""
@@ -90,17 +91,22 @@ class EventPermissionService(IPermissionValidator):
         return False
 
     def has_event_access(self, event: Any, user_id: int) -> bool:
-        """Check if user has access to event (public or participant)"""
+        """Participants always; public events for everyone except anonymous guests."""
         if not event:
             return False
 
-        if event.is_public:
+        if user_id and self.is_user_participant(event, user_id):
             return True
 
-        if not user_id:
+        if not event.is_public:
             return False
 
-        return self.is_user_participant(event, user_id)
+        return not user_id or not self.is_anonymous_guest(user_id)
+
+    def is_anonymous_guest(self, user_id: int) -> bool:
+        """Email-less guest accounts are confined to the event they joined. Unknown ids count as restricted."""
+        user = self.user_dal.get_by_id(user_id)
+        return user is None or user.is_anonymous_guest
 
     def is_user_participant(self, event: Any, user_id: int) -> bool:
         """Check if user is an actual participant (any role) of the event."""
@@ -108,6 +114,22 @@ class EventPermissionService(IPermissionValidator):
             return False
 
         return any(p.user_id == user_id for p in event.participants_through.all())
+
+    def can_upload_media(self, event: Any, user_id: int) -> bool:
+        """Uploading requires an actual participant (any role); is_public grants nothing."""
+        return self.is_user_participant(event, user_id)
+
+    def can_view_media(self, event: Any, album: Any, user_id: int) -> bool:
+        """Participants see every album; others only public albums of a public event."""
+        if self.is_user_participant(event, user_id):
+            return True
+        return bool(user_id) and event.is_public and album.is_public and not self.is_anonymous_guest(user_id)
+
+    def can_delete_media(self, event: Any, uploader_id: int, user_id: int) -> bool:
+        """The uploader, or the event owner/moderator."""
+        if not user_id:
+            return False
+        return uploader_id == user_id or self.can_user_modify_event(event, user_id)
 
     def can_user_access_event(self, event: Any, user_id: int) -> bool:
         """Check if user can access event"""
