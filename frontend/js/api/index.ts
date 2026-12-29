@@ -400,7 +400,7 @@ export interface AlbumListItem {
   description: string;
   is_public: boolean;
   created_at: string;
-  mediafiles_count: number;
+  file_count: number;
 }
 
 export interface AlbumDetail {

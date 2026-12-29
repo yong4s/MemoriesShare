@@ -35,8 +35,8 @@ const AlbumCard = ({ album, eventUuid }: AlbumCardProps) => (
     <div className="mt-3 flex items-center justify-between text-xs text-ink-faint">
       <span className="flex items-center gap-1.5">
         <Image className="h-3.5 w-3.5" />
-        <span className="font-medium text-ink-muted">{album.mediafiles_count}</span>
-        {album.mediafiles_count !== 1 ? ' files' : ' file'}
+        <span className="font-medium text-ink-muted">{album.file_count}</span>
+        {album.file_count !== 1 ? ' files' : ' file'}
       </span>
       <span>{album.event_name}</span>
     </div>

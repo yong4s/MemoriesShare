@@ -51,7 +51,7 @@ describe('AlbumList', () => {
           description: 'Beautiful wedding moments',
           is_public: true,
           created_at: '2026-03-01T10:00:00Z',
-          mediafiles_count: 5,
+          file_count: 5,
         },
         {
           album_uuid: 'album-2',
@@ -60,7 +60,7 @@ describe('AlbumList', () => {
           description: '',
           is_public: false,
           created_at: '2026-03-02T10:00:00Z',
-          mediafiles_count: 0,
+          file_count: 0,
         },
       ],
     });
@@ -73,8 +73,8 @@ describe('AlbumList', () => {
 
     expect(await screen.findByText('Wedding Photos')).toBeInTheDocument();
     expect(screen.getByText('Reception')).toBeInTheDocument();
-    expect(screen.getByText('5 files')).toBeInTheDocument();
-    expect(screen.getByText('0 files')).toBeInTheDocument();
+    expect(screen.getByText('5').parentElement).toHaveTextContent('5 files');
+    expect(screen.getByText('0').parentElement).toHaveTextContent('0 files');
   });
 
   test('shows empty state when no albums', async () => {

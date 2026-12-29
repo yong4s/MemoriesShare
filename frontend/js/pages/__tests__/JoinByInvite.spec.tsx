@@ -47,7 +47,7 @@ describe('JoinByInvite', () => {
       expect(joinEventByPublicInviteToken).toHaveBeenCalledWith('signed-token-value');
     });
 
-    expect(await screen.findByText('You have joined the event.')).toBeInTheDocument();
+    expect(await screen.findByText('You have successfully joined the event.')).toBeInTheDocument();
     expect(screen.getByText(/Launch Party/)).toBeInTheDocument();
     expect(screen.getByText(/John Doe/)).toBeInTheDocument();
   });

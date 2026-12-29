@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { addDays, format } from 'date-fns';
 import React from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 
@@ -24,7 +25,8 @@ describe('CreateEvent', () => {
     jest.clearAllMocks();
   });
 
-  test('creates event and navigates to event details', async () => {
+  test('creates event with the default date and time and navigates to event details', async () => {
+    const tomorrow = format(addDays(new Date(), 1), 'yyyy-MM-dd');
     (createEvent as jest.Mock).mockResolvedValue({
       data: {
         created_at: '2026-03-07T11:00:00Z',
@@ -49,19 +51,18 @@ describe('CreateEvent', () => {
     );
 
     fireEvent.change(screen.getByLabelText('Event name'), { target: { value: 'Corporate Team Building' } });
-    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2026-03-20' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create Event' }));
 
     await waitFor(() => {
       expect(createEvent).toHaveBeenCalledWith({
         address: '',
         all_day: false,
-        date: '2026-03-20',
+        date: tomorrow,
         description: '',
         event_name: 'Corporate Team Building',
         is_public: false,
         location: '',
-        time: null,
+        time: '18:00',
       });
     });
     expect(await screen.findByTestId('event-details-page')).toBeInTheDocument();

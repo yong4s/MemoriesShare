@@ -381,7 +381,7 @@ const EventDetails = () => {
           eventUuid={eventUuid}
           onClose={() => setShowCreateAlbumModal(false)}
           onCreated={(album) => {
-            setAlbums((previous) => [...previous, { ...album, mediafiles_count: 0 }]);
+            setAlbums((previous) => [...previous, { ...album, file_count: 0 }]);
             setStatusMessage('Album created.');
           }}
         />
